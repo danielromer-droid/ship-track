@@ -1,0 +1,22 @@
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=()
+
+/sw.js
+  Cache-Control: no-cache
+
+/icons/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/data/ports.json
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/data/sea.json
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/data/ferries.json
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/data/webcams.json
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400

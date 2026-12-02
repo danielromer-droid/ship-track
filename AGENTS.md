@@ -1,13 +1,13 @@
-# AGENTS.md — Ship Track
+# AGENTS.md — BoatLive (ship-track)
 
 Instructions for any AI coding agent (Claude, Antigravity, Codex, Copilot…) working in this repo.
 
 ## What this project is
-A live ship tracker with the same look and controls as TrainLive (`train-trace` repo), installable on iPhone, Android and Windows: every ship sending AIS worldwide, type filters, ship card with destination and ETA, tracks, Follow mode, search, satellite view, weather and rain radar.
+**BoatLive** (`https://boatlive.uk`) — a live ship tracker with the same look and controls as TrainLive (`train-trace` repo), installable on iPhone, Android and Windows: every ship sending AIS worldwide, type filters, ship card with destination and ETA, tracks, Follow mode, search, satellite view, sea depth, coastal webcams, ferry departure boards, weather and rain radar.
 
 ## Setup
-- **One Cloudflare Worker** `ship-track`: `src/worker.js` (`/api/stream` live AIS WebSocket, `/api/health`, `/api/search`, `/api/where`) plus the static page in `public/`. Config: `wrangler.toml` (`keep_vars = true`).
-- Map: MapLibre with OpenFreeMap tiles. Data files: `public/data/ports.json`, `public/data/sea.json`, rebuilt with `tools/make_sea_data.py`.
+- **One Cloudflare Worker** `ship-track`: `src/worker.js` (`/api/stream` live AIS WebSocket, `/api/health`, `/api/search`, `/api/where`, `/api/ship`, `/api/extra`, `/api/photo`, `/api/sailings`, `/api/depth`) plus the static page in `public/` (`robots.txt`, `sitemap.xml`, `_headers`, `manifest.webmanifest`, `sw.js`). Config: `wrangler.toml` (`keep_vars = true`).
+- Map: MapLibre (via jsDelivr) with OpenFreeMap tiles. Data files: `public/data/ports.json`, `public/data/sea.json` (`tools/make_sea_data.py`), `public/data/ferries.json` (`tools/make_ferries.py`), `public/data/webcams.json`, and `public/icons/og-card.png` (`tools/make_og.py`).
 - Live data: aisstream.io (free). The key is a secret: `AISSTREAM_API_KEY` (never in the repo).
 - `.github/workflows/`: deploy.yml (optional deploy), smoke.yml, ais-probe.yml, web-probe.yml, ferries.yml.
 

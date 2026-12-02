@@ -151,7 +151,7 @@ const catColor = (cat) => CATS[cat][isDark() ? 'dark' : 'light'];
 function applyTheme() {
   if (theme === 'auto') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
-  $('#theme-color').content = isDark() ? '#12161C' : '#FFFFFF';
+  $('#theme-color').content = isDark() ? '#1E242D' : '#FFFFFF';
   const btn = $('#theme');
   btn.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${THEMES[theme].icon}</svg>`;
   btn.setAttribute('aria-label', THEMES[theme].label);
@@ -386,17 +386,24 @@ function toggleOverlay(key) {
   updateWeather();
 }
 
+let reliefReady = false;
+map.once('idle', () => { reliefReady = true; addOverlays(); });
+
 // Satellite goes under the base map's labels; radar over everything but our ships.
 function addOverlays() {
   if (!map.getLayer('ships-still')) return; // style still loading; 'style.load' calls us again
   const firstLabel = map.getStyle().layers.find((l) => l.type === 'symbol' && !l.id.startsWith('ships'));
   const ours = 'track';
-  // Relief shading so hills and mountains stand out (hidden under the satellite view, which has its own).
-  if (!map.getSource('dem')) map.addSource('dem', DEM);
-  if (!map.getLayer('relief')) {
-    map.addLayer({ id: 'relief', type: 'hillshade', source: 'dem', paint: RELIEF[isDark() ? 'dark' : 'light'] }, firstLabel?.id || ours);
+  // Relief shading so hills and mountains stand out (added after first paint, hidden under satellite/terrain).
+  if (reliefReady && !overlays.satellite && !overlays.terrain) {
+    if (!map.getSource('dem')) map.addSource('dem', DEM);
+    if (!map.getLayer('relief')) {
+      map.addLayer({ id: 'relief', type: 'hillshade', source: 'dem', paint: RELIEF[isDark() ? 'dark' : 'light'] }, firstLabel?.id || ours);
+    }
   }
-  map.setLayoutProperty('relief', 'visibility', overlays.satellite || overlays.terrain ? 'none' : 'visible');
+  if (map.getLayer('relief')) {
+    map.setLayoutProperty('relief', 'visibility', overlays.satellite || overlays.terrain ? 'none' : 'visible');
+  }
   // The terrain map carries its own names, so it covers the base map's labels too.
   if (overlays.terrain && !map.getLayer('terrain')) {
     if (!map.getSource('terrain')) map.addSource('terrain', TERRAIN);
@@ -497,7 +504,9 @@ function css(name) {
 // A ship hull seen from above, drawn once as a signed distance field so MapLibre can
 // tint it per ship, outline it and turn it to the ship's heading.
 // Moving ships are filled, moored ones outlined.
+let cachedHull = null;
 function hullImage() {
+  if (cachedHull) return cachedHull;
   const pad = 8, hw = 22, hh = 60, w = hw + 2 * pad, h = hh + 2 * pad;
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
@@ -536,7 +545,7 @@ function hullImage() {
       px[i + 3] = Math.max(0, Math.min(255, Math.round(255 * (0.75 - d / R))));
     }
   }
-  return img;
+  return (cachedHull = img);
 }
 
 map.on('style.load', () => {
@@ -613,6 +622,7 @@ map.on('style.load', () => {
         'text-offset': [0, 1.2], 'text-anchor': 'top', 'text-allow-overlap': true },
       paint: { 'text-color': ink, 'text-halo-color': ground, 'text-halo-width': 2 } });
   }
+  routeDrawn = false;
   addOverlays();
   setSelectedFilters();
   draw();
@@ -626,11 +636,15 @@ function shipAt(point) {
   const hull = map.getLayer('hulls') && map.queryRenderedFeatures(point, { layers: ['hulls'] })[0];
   if (hull) return hull.properties.id;
   let best = null;
-  let bestDist = TAP_RADIUS;
+  let bestDist2 = TAP_RADIUS * TAP_RADIUS;
   for (const [id, pos] of state.positions) {
     const p = map.project([pos[1], pos[0]]);
-    const d = Math.hypot(p.x - point.x, p.y - point.y);
-    if (d < bestDist) { best = id; bestDist = d; }
+    const dx = p.x - point.x;
+    if (dx > TAP_RADIUS || dx < -TAP_RADIUS) continue;
+    const dy = p.y - point.y;
+    if (dy > TAP_RADIUS || dy < -TAP_RADIUS) continue;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestDist2) { best = id; bestDist2 = d2; }
   }
   return best;
 }
@@ -651,8 +665,16 @@ async function showDepth(at) {
   if (d?.depth == null) { popup.remove(); return; } // land, or outside the depth model
   popup.setText(`Depth about ${d.depth < 10 ? d.depth.toFixed(1) : Math.round(d.depth)} m`);
 }
+let hoverFrame = 0, hoverPoint = null, lastHoverAt = 0;
 map.on('mousemove', (e) => {
-  map.getCanvas().style.cursor = shipAt(e.point) != null ? 'pointer' : '';
+  hoverPoint = e.point;
+  if (hoverFrame) return;
+  hoverFrame = requestAnimationFrame((ts) => {
+    hoverFrame = 0;
+    if (ts - lastHoverAt < 50 || map.isMoving() || !hoverPoint) return;
+    lastHoverAt = ts;
+    map.getCanvas().style.cursor = shipAt(hoverPoint) != null ? 'pointer' : '';
+  });
 });
 map.on('dragstart', () => setFollowing(false));
 map.on('moveend', () => {
@@ -753,6 +775,7 @@ const heading = (e) => (e.hdg != null ? e.hdg : e.cog);
 
 let frame = 0;
 function draw() {
+  if (document.hidden) return;
   const now = Date.now();
   const b = map.getBounds();
   const lngC = map.getCenter().lng;
@@ -1147,19 +1170,29 @@ function routeLine(p) {
   return { coords, nm: total / 1.852 };
 }
 
+let routeDrawn = false;
 function drawRoute(e, p) {
   const src = map.getSource('route');
   if (!src) return;
   if (!plan || plan.mmsi !== e.mmsi || plan.status !== 'ok') {
-    src.setData({ type: 'FeatureCollection', features: [] });
+    if (routeDrawn) { routeDrawn = false; src.setData({ type: 'FeatureCollection', features: [] }); }
     return;
   }
-  const r = routeLine(p);
-  plan.nm = r.nm;
-  plan.coords = r.coords;
-  const end = r.coords[r.coords.length - 1];
+  const movedM = plan.routeAt ? meters(plan.routeAt, p) : Infinity;
+  if (!plan.coords || movedM > 100) {
+    const r = routeLine(p);
+    plan.nm = r.nm;
+    plan.coords = r.coords;
+    plan.routeAt = p;
+  } else if (routeDrawn && movedM < 5) {
+    return;
+  } else {
+    plan.coords[0] = [p[1], p[0]];
+  }
+  routeDrawn = true;
+  const end = plan.coords[plan.coords.length - 1];
   src.setData({ type: 'FeatureCollection', features: [
-    { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: r.coords } },
+    { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: plan.coords } },
     { type: 'Feature', properties: { name: plan.place.name }, geometry: { type: 'Point', coordinates: end } },
   ] });
 }
@@ -1177,9 +1210,10 @@ function showRoute() {
 
 // ---------- live feed ----------
 
-let ws = null, retry = 0, sentBoxes = '', viewTimer = 0, retryTimer = 0;
+let ws = null, retry = 0, sentBoxes = '', viewTimer = 0, retryTimer = 0, healthChecked = false;
 function boxesForView() {
   const b = map.getBounds();
+  if (!b || !Number.isFinite(b.getNorth())) return null;
   const padLat = (b.getNorth() - b.getSouth()) * 0.2, padLng = (b.getEast() - b.getWest()) * 0.2;
   const s = Math.max(-90, b.getSouth() - padLat), n = Math.min(90, b.getNorth() + padLat);
   let w = b.getWest() - padLng, e = b.getEast() + padLng;
@@ -1189,7 +1223,9 @@ function boxesForView() {
 }
 function sendView(force) {
   if (ws?.readyState !== 1) return;
-  const boxes = boxesForView().map((bx) => bx.map((c) => c.map((v) => +v.toFixed(2))));
+  const raw = boxesForView();
+  if (!raw) return;
+  const boxes = raw.map((bx) => bx.map((c) => c.map((v) => +v.toFixed(2))));
   const k = JSON.stringify(boxes);
   if (!force && k === sentBoxes) return;
   sentBoxes = k;
@@ -1199,7 +1235,7 @@ function sendViewSoon() { clearTimeout(viewTimer); viewTimer = setTimeout(() => 
 const decoder = new TextDecoder();
 function connect() {
   clearTimeout(retryTimer);
-  if (ws || document.hidden) return;
+  if (ws || document.hidden || state.mode === 'demo') return;
   const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/stream`);
   ws = sock;
   sock.binaryType = 'arraybuffer';
@@ -1214,7 +1250,7 @@ function connect() {
   sock.onclose = (ev) => {
     if (ws === sock) ws = null;
     if (!state.lastError && ev.reason && ev.reason !== 'bye') state.lastError = ev.reason;
-    if (document.hidden) return;
+    if (document.hidden || state.mode === 'demo' || !healthChecked) return;
     const keyBad = /key/i.test(state.lastError || '');
     const first = retry === 0 && !keyBad;
     const wait = keyBad ? 60_000 : first ? 500 : Math.min(30_000, 2000 * 2 ** retry);
@@ -1234,17 +1270,24 @@ function setStatus(text, kind) {
 // Close the feed when the tab is hidden for a while: it saves the free upstream quota.
 let hideTimer = 0;
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) draw();
   if (state.mode !== 'live') return;
   clearTimeout(hideTimer);
-  if (document.hidden) hideTimer = setTimeout(() => ws?.close(1000, 'hidden'), 60_000);
-  else connect();
+  if (document.hidden) {
+    saveShips();
+    hideTimer = setTimeout(() => ws?.close(1000, 'hidden'), 60_000);
+  } else {
+    connect();
+  }
 });
 // Extra open feeds (the Baltic, from Finland's Digitraffic), asked for every 30 s while in view.
 const EXTRA_AREAS = [[57, 15, 67, 34]];
 let extraBusy = false;
 async function pollExtra() {
   if (state.mode !== 'live' || document.hidden || extraBusy) return;
-  const [[[s, w], [n, e]]] = boxesForView().length === 1 ? boxesForView() : [[[-90, -180], [90, 180]]];
+  const view = boxesForView();
+  if (!view) return;
+  const [[[s, w], [n, e]]] = view.length === 1 ? view : [[[-90, -180], [90, 180]]];
   if (!EXTRA_AREAS.some(([as, aw, an, ae]) => n >= as && s <= an && e >= aw && w <= ae)) return;
   extraBusy = true;
   try {
@@ -1302,10 +1345,10 @@ setInterval(() => {
 function saveShips() {
   if (state.mode !== 'live') return;
   const now = Date.now();
-  const rows = [...state.ships.values()].filter((e) => e.lat != null && now - e.t < EXPIRE_MS).sort((a, b) => b.t - a.t).slice(0, 6000)
+  const rows = [...state.ships.values()].filter((e) => e.lat != null && now - e.t < EXPIRE_MS).sort((a, b) => b.t - a.t).slice(0, 3000)
     .map((e) => [e.mmsi, +e.lat.toFixed(5), +e.lon.toFixed(5), e.sog, e.cog, e.hdg, e.nav, e.t, e.cls]);
   store.set('ships', rows);
-  const statics = [...state.statics].filter(([, s]) => now - s[8] < STATIC_KEEP_MS).sort((a, b) => b[1][8] - a[1][8]).slice(0, 15000);
+  const statics = [...state.statics].filter(([, s]) => now - s[8] < STATIC_KEEP_MS).sort((a, b) => b[1][8] - a[1][8]).slice(0, 8000);
   state.statics = new Map(statics);
   store.set('static', statics);
 }
@@ -1318,7 +1361,11 @@ function loadShips() {
     e.trail = [[e.lat, e.lon, e.t]];
   }
 }
-setInterval(saveShips, 30_000);
+const saveShipsIdle = () => {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(saveShips, { timeout: 5000 });
+  else saveShips();
+};
+setInterval(saveShipsIdle, 60_000);
 addEventListener('pagehide', saveShips);
 
 // ---------- selecting a ship ----------
@@ -1361,6 +1408,7 @@ function deselect() {
   renderPanel();
   map.getSource('track')?.setData({ type: 'FeatureCollection', features: [] });
   map.getSource('route')?.setData({ type: 'FeatureCollection', features: [] });
+  routeDrawn = false;
   plan = null;
   draw();
 }
@@ -2117,18 +2165,27 @@ document.addEventListener('dblclick', (e) => {
 buildChips();
 applyTheme();
 setInterval(draw, 1000);
+if (location.protocol === 'http:' || location.protocol === 'https:') {
+  state.mode = 'live';
+  loadShips();
+  connect();
+  map.once('load', () => { sendView(false); pollExtra(); });
+}
 (async () => {
   let health = null;
   try {
     const res = await fetch('/api/health', { cache: 'no-store' });
     if (res.ok) health = await res.json();
   } catch { /* not on Cloudflare */ }
+  healthChecked = true;
   if (health?.live) {
     state.mode = 'live';
-    loadShips();
-    const go = () => { connect(); pollExtra(); };
-    if (map.loaded()) go(); else map.once('load', go);
+    connect();
+    pollExtra();
   } else {
+    clearTimeout(retryTimer);
+    try { ws?.close(1000, 'demo'); } catch { /* already closed */ }
+    ws = null;
     startDemo(health ? 'add your aisstream.io key on Cloudflare for real ships' : 'deploy to Cloudflare for real ships');
   }
   draw();

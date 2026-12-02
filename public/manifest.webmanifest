@@ -1,12 +1,12 @@
 {
-  "name": "Ship Track",
-  "short_name": "Ship Track",
-  "description": "Live map of ships around the world",
+  "name": "BoatLive – Live Ship Tracker",
+  "short_name": "BoatLive",
+  "description": "Free live AIS map of ships worldwide, UK and Channel ferry departures, coastal webcams, sea depth and weather.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#12161C",
-  "theme_color": "#1F6FEB",
+  "background_color": "#1E242D",
+  "theme_color": "#0f6e8c",
   "icons": [
     {
       "src": "icons/icon-192.png",

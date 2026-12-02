@@ -2,14 +2,28 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <title>Ship Track</title>
-  <meta name="description" content="Live map of ships around the world">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>BoatLive – Live Ship Tracker &amp; AIS Map</title>
+  <meta name="description" content="Track ships live around the world on BoatLive. Free real-time AIS map with UK and English Channel ferries, Dover–Calais departures, coastal webcams, sea depth and marine weather.">
+  <link rel="canonical" href="https://boatlive.uk/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="BoatLive">
+  <meta property="og:title" content="BoatLive – Live Ship Tracker &amp; AIS Map">
+  <meta property="og:description" content="Free live AIS map of ships worldwide, UK &amp; English Channel ferry departures, coastal webcams, sea depth and weather. No ads, no tracking.">
+  <meta property="og:url" content="https://boatlive.uk/">
+  <meta property="og:image" content="https://boatlive.uk/icons/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="BoatLive live AIS ship tracker map showing vessels crossing the English Channel">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="BoatLive – Live Ship Tracker &amp; AIS Map">
+  <meta name="twitter:description" content="Free live AIS ship map worldwide, UK &amp; Channel ferry departures, coastal webcams, sea depth and weather.">
+  <meta name="twitter:image" content="https://boatlive.uk/icons/og-card.png">
   <meta name="theme-color" content="#FFFFFF" id="theme-color">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Ship Track">
+  <meta name="apple-mobile-web-app-title" content="BoatLive">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
@@ -19,15 +33,46 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
   <link rel="stylesheet" href="style.css">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebSite",
+          "name": "BoatLive",
+          "alternateName": "BoatLive Ship Tracker",
+          "url": "https://boatlive.uk/",
+          "description": "Free live AIS ship tracker map covering vessels worldwide, UK and English Channel ferries, live departure boards, coastal webcams, sea depth and marine weather."
+        },
+        {
+          "@type": "WebApplication",
+          "name": "BoatLive",
+          "url": "https://boatlive.uk/",
+          "applicationCategory": "NavigationApplication",
+          "operatingSystem": "Any",
+          "isAccessibleForFree": true,
+          "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "GBP"
+          },
+          "description": "Live ship tracker map using real-time AIS radio signals, with vessel type filters, estimated sea routes, Dover–Calais–Dunkirk ferry departure boards, coastal webcams, bathymetry sea depth and marine weather."
+        }
+      ]
+    }
+  </script>
 </head>
 <body>
   <header class="bar">
-    <a class="brand" href="/" aria-label="Ship Track home">
+    <h1 class="sr-only">BoatLive – Live Ship Tracker &amp; AIS Map</h1>
+    <a class="brand" href="/" aria-label="BoatLive home">
       <img src="icons/icon.svg" width="30" height="30" alt="">
-      <span>Ship Track</span>
+      <span>BoatLive</span>
     </a>
 
     <div class="search" role="search">
@@ -60,6 +105,12 @@
     <aside id="panel" class="panel" aria-label="Ship details" hidden></aside>
     <main class="mapwrap">
       <div id="map"></div>
+      <noscript>
+        <div class="noscript">
+          <h2>BoatLive – Live Ship Tracker &amp; AIS Map</h2>
+          <p>BoatLive is a free live map of ships around the world using real-time AIS radio signals, including UK and English Channel ferries, live departure and arrival boards for Dover, Calais and Dunkirk, coastal harbour webcams, sea depth charts and marine weather. Please enable JavaScript to view the interactive live map.</p>
+        </div>
+      </noscript>
       <ul class="legend" aria-label="Legend">
         <li><svg class="shape" width="12" height="16" viewBox="0 0 12 16" aria-hidden="true"><path d="M6 1C9 3 10 5 10 7v6.5Q10 15 8.5 15h-5Q2 15 2 13.5V7c0-2 1-4 4-6z" fill="currentColor"/></svg>Under way</li>
         <li><svg class="shape" width="12" height="16" viewBox="0 0 12 16" aria-hidden="true"><path d="M6 1C9 3 10 5 10 7v6.5Q10 15 8.5 15h-5Q2 15 2 13.5V7c0-2 1-4 4-6z" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>Anchored or moored</li>
@@ -105,19 +156,19 @@
     </main>
   </div>
 
-  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
-  <script src="app.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script defer src="app.js"></script>
 
   <dialog class="info" id="info-about" aria-labelledby="about-h">
     <h2 id="about-h">About us</h2>
-    <p>Ship Track is a free live map of ships around the world, made by the team behind <a href="https://trainlive.cc" target="_blank" rel="noopener">trainlive.cc</a>.</p>
+    <p>BoatLive is a free live map of ships around the world, made by the team behind <a href="https://trainlive.cc" target="_blank" rel="noopener">trainlive.cc</a>.</p>
     <p>Positions come from the AIS radio signals ships send, collected by volunteer receivers (aisstream.io) and, in the Baltic, by Finland's Fintraffic. Names and types missing from the signal come from the Global Fishing Watch ship registry. Ferry timetables come from the operators' published open data, and routes are estimated along the main shipping lanes.</p>
     <p>Coverage depends on those receivers: ships out of their reach do not appear.</p>
     <form method="dialog"><button class="btn primary">Close</button></form>
   </dialog>
   <dialog class="info" id="info-terms" aria-labelledby="terms-h">
     <h2 id="terms-h">Terms and conditions</h2>
-    <p>Ship Track is provided free of charge, "as is", for general information only.</p>
+    <p>BoatLive is provided free of charge, "as is", for general information only.</p>
     <p><strong>We are not responsible for the accuracy, completeness or timeliness of the data.</strong> Positions, destinations, arrival times, routes, timetables, photos and ship details come from third parties and from what crews type into their equipment. They can be wrong, late or missing.</p>
     <p><strong>We take no responsibility for any decision, loss or damage</strong> resulting from the use of this site. Do not use it for navigation, safety at sea, or any purpose where an error could cause harm. Always rely on official sources.</p>
     <p>Data and photos remain the property of their owners and are shown under their licences, credited on the map and on each ship card. The service may change or stop at any time without notice.</p>
@@ -125,7 +176,7 @@
   </dialog>
   <dialog class="info" id="info-privacy" aria-labelledby="privacy-h">
     <h2 id="privacy-h">Privacy</h2>
-    <p>Ship Track has no accounts, no advertising and no tracking cookies.</p>
+    <p>BoatLive has no accounts, no advertising and no tracking cookies.</p>
     <p>Your map view, theme and recently seen ships are kept only in your own browser, so the map opens where you left it. You can clear them at any time by clearing this site's data in your browser.</p>
     <p>If you use "locate me", your position and compass direction stay on your device and are never sent to us. To open the map near you, our server uses the country your connection comes from, without storing it.</p>
     <p>Webcam videos and pictures load from the webcam’s own provider only when you open one, and that provider then receives your IP address.</p>
