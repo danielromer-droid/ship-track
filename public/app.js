@@ -156,7 +156,7 @@ function applyTheme() {
   btn.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${THEMES[theme].icon}</svg>`;
   btn.setAttribute('aria-label', THEMES[theme].label);
   btn.title = THEMES[theme].label;
-  document.querySelectorAll('.chips button').forEach((b) => b.style.setProperty('--c', catColor(b.dataset.cat)));
+  document.querySelectorAll('.chips button[data-cat]').forEach((b) => b.style.setProperty('--c', catColor(b.dataset.cat)));
   const style = isDark() ? STYLES.dark : STYLES.light;
   if (mapStyle && mapStyle !== style) {
     mapStyle = style;
@@ -185,7 +185,29 @@ const state = {
   lastError: null,
 };
 
-const saved = store.get('view', null);
+const POPULAR_PLACES = [
+  { slug: 'channel', name: 'English Channel · Dover–Calais', detail: 'UK & France ferries', center: [1.58, 51.04], zoom: 10.2 },
+  { slug: 'dover', name: 'Port of Dover', detail: 'UK · live board', center: [1.3335, 51.1205], zoom: 12.2, board: 'Dover' },
+  { slug: 'calais', name: 'Port of Calais', detail: 'France · live board', center: [1.8675, 50.9665], zoom: 12.2, board: 'Calais' },
+  { slug: 'dunkirk', name: 'Port of Dunkirk', detail: 'France · live board', center: [2.1975, 51.0215], zoom: 12.0, board: 'Dunkirk' },
+  { slug: 'solent', name: 'The Solent & Southampton', detail: 'South Coast, UK', center: [-1.25, 50.80], zoom: 10.6 },
+  { slug: 'rotterdam', name: 'Port of Rotterdam', detail: 'Netherlands', center: [4.08, 51.95], zoom: 10.6 },
+  { slug: 'gibraltar', name: 'Strait of Gibraltar', detail: 'Mediterranean gateway', center: [-5.48, 36.02], zoom: 10.0 },
+  { slug: 'baltic', name: 'Baltic Sea · Helsinki & Tallinn', detail: 'Finland & Estonia', center: [24.85, 59.82], zoom: 9.2 },
+];
+
+const urlParams = new URLSearchParams(location.search);
+const deepPort = POPULAR_PLACES.find((p) => p.slug === (urlParams.get('port') || '').toLowerCase());
+const deepLat = Number(urlParams.get('lat')), deepLon = Number(urlParams.get('lon')), deepZ = Number(urlParams.get('z'));
+const deepView = deepPort ? { c: deepPort.center, z: deepPort.zoom }
+  : urlParams.has('lat') && urlParams.has('lon') && Number.isFinite(deepLat) && Number.isFinite(deepLon)
+    ? { c: [deepLon, deepLat], z: Number.isFinite(deepZ) && deepZ >= 1 && deepZ <= 18 ? deepZ : 10 } : null;
+const deepShip = (() => {
+  const raw = (urlParams.get('ship') || urlParams.get('mmsi') || '').trim();
+  return /^\d{9}$/.test(raw) ? +raw : null;
+})();
+
+const saved = deepView || store.get('view', null);
 const map = new maplibregl.Map({
   container: 'map',
   style: isDark() ? STYLES.dark : STYLES.light,
@@ -201,7 +223,7 @@ const map = new maplibregl.Map({
   ] },
 });
 mapStyle = isDark() ? STYLES.dark : STYLES.light;
-// Bottom-right controls stack upwards in the order added: locate me, full screen, zoom, then the overlays.
+// Bottom-right controls stack upwards in the order added: locate me, full screen, zoom, then Layers.
 map.touchZoomRotate.disableRotation();
 map.keyboard.disableRotation();
 const geolocate = new maplibregl.GeolocateControl({
@@ -211,9 +233,9 @@ map.addControl(geolocate, 'bottom-right');
 // The whole app, panel included, fills the screen.
 map.addControl(new maplibregl.FullscreenControl({ container: document.body }), 'bottom-right');
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
-// Two scale bars: nautical miles on top, kilometres below.
-map.addControl(new maplibregl.ScaleControl({ unit: 'metric', maxWidth: 120 }), 'bottom-left');
-map.addControl(new maplibregl.ScaleControl({ unit: 'nautical', maxWidth: 120 }), 'bottom-left');
+// Two scale bars at top-right: kilometres on top, nautical miles below.
+map.addControl(new maplibregl.ScaleControl({ unit: 'metric', maxWidth: 110 }), 'top-right');
+map.addControl(new maplibregl.ScaleControl({ unit: 'nautical', maxWidth: 110 }), 'top-right');
 new ResizeObserver(() => map.resize()).observe($('#map'));
 darkQuery.addEventListener('change', () => applyTheme());
 
@@ -330,35 +352,102 @@ const overlays = { satellite: false, terrain: false, depth: false, weather: fals
 try { Object.assign(overlays, JSON.parse(localStorage.getItem('overlays')) || {}); } catch { /* defaults */ }
 let radar = null; // { url, time } of the latest RainViewer frame
 
-const OVERLAY_BUTTONS = {
-  terrain: { label: 'Terrain map',
-    icon: '<path d="M3 20l6-11 4 7 2-3 6 7z"/><path d="M8 11l1.5 2 1.5-2"/>' },
-  depth: { label: 'Sea depth',
-    icon: '<path d="M2 6c2.5-2 4.5-2 7 0s4.5 2 7 0 4.5-2 6 0"/><path d="M12 10v10M8 16l4 4 4-4"/>' },
-  satellite: { label: 'Satellite view',
-    icon: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 15l5-5 4 4 3-3 6 6"/><circle cx="16" cy="8" r="1.5"/>' },
-  weather: { label: 'Weather, waves and rain radar',
-    icon: '<path d="M7 15a4 4 0 1 1 .9-7.9A5 5 0 0 1 17.6 9 3.5 3.5 0 0 1 17 16H7"/><path d="M8 19l-1 2M12 19l-1 2M16 19l-1 2"/>' },
-};
+let layersBtn = null, layersPop = null;
+function syncLayersUI() {
+  if (!layersPop || !layersBtn) return;
+  const base = overlays.satellite ? 'satellite' : overlays.terrain ? 'terrain' : 'standard';
+  for (const b of layersPop.querySelectorAll('[data-base]')) {
+    b.setAttribute('aria-pressed', String(b.dataset.base === base));
+  }
+  for (const b of layersPop.querySelectorAll('[data-overlay]')) {
+    b.setAttribute('aria-pressed', String(Boolean(overlays[b.dataset.overlay])));
+  }
+  const active = overlays.satellite || overlays.terrain || overlays.depth || overlays.weather;
+  layersBtn.classList.toggle('has-active', Boolean(active));
+}
+function showLayers(on) {
+  if (!layersPop || !layersBtn) return;
+  layersPop.hidden = !on;
+  layersBtn.setAttribute('aria-expanded', String(on));
+}
+function setBaseMap(mode) {
+  const prev = overlays.satellite ? 'satellite' : overlays.terrain ? 'terrain' : 'standard';
+  overlays.terrain = mode === 'terrain';
+  overlays.satellite = mode === 'satellite';
+  try { localStorage.setItem('overlays', JSON.stringify(overlays)); } catch { /* not remembered */ }
+  if (map.getLayer('depth') && prev !== mode) map.removeLayer('depth');
+  syncLayersUI();
+  addOverlays();
+}
+function toggleOverlay(key) {
+  overlays[key] = !overlays[key];
+  try { localStorage.setItem('overlays', JSON.stringify(overlays)); } catch { /* not remembered */ }
+  syncLayersUI();
+  if (key === 'weather' && overlays.weather) refreshRadar();
+  addOverlays();
+  updateWeather();
+}
+
 map.addControl({
   onAdd() {
-    const box = document.createElement('div');
-    box.className = 'maplibregl-ctrl maplibregl-ctrl-group overlay-ctrl';
-    for (const [key, b] of Object.entries(OVERLAY_BUTTONS)) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.dataset.overlay = key;
-      btn.title = b.label;
-      btn.setAttribute('aria-label', b.label);
-      btn.setAttribute('aria-pressed', String(overlays[key]));
-      btn.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${b.icon}</svg>`;
-      btn.addEventListener('click', () => toggleOverlay(key));
-      box.append(btn);
+    const wrap = document.createElement('div');
+    wrap.className = 'maplibregl-ctrl maplibregl-ctrl-group layers-wrap';
+    wrap.innerHTML = `
+      <button type="button" class="layers-btn" aria-label="Map layers and overlays" aria-haspopup="dialog" aria-expanded="false" title="Map layers">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3l9 4.5-9 4.5-9-4.5z"/><path d="M3 12l9 4.5 9-4.5"/><path d="M3 16.5L12 21l9-4.5"/>
+        </svg>
+      </button>
+      <div class="layers-pop" role="dialog" aria-label="Map layers" hidden>
+        <div>
+          <h4>Map</h4>
+          <div class="layers-base">
+            <button type="button" data-base="standard" aria-pressed="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></svg>
+              <span>Standard</span>
+            </button>
+            <button type="button" data-base="terrain" aria-pressed="false">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20l6-11 4 7 2-3 6 7z"/><path d="M8 11l1.5 2 1.5-2"/></svg>
+              <span>Terrain</span>
+            </button>
+            <button type="button" data-base="satellite" aria-pressed="false">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 15l5-5 4 4 3-3 6 6"/><circle cx="16" cy="8" r="1.5"/></svg>
+              <span>Satellite</span>
+            </button>
+          </div>
+        </div>
+        <div>
+          <h4>Overlays</h4>
+          <div class="layers-toggles">
+            <button type="button" data-overlay="depth" aria-pressed="false">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6c2.5-2 4.5-2 7 0s4.5 2 7 0 4.5-2 6 0"/><path d="M12 10v10M8 16l4 4 4-4"/></svg>
+              <span class="lt-text"><strong>Sea depth</strong><small>Bathymetry &amp; tap for depth</small></span>
+              <span class="lt-sw" aria-hidden="true"></span>
+            </button>
+            <button type="button" data-overlay="weather" aria-pressed="false">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15a4 4 0 1 1 .9-7.9A5 5 0 0 1 17.6 9 3.5 3.5 0 0 1 17 16H7"/><path d="M8 19l-1 2M12 19l-1 2M16 19l-1 2"/></svg>
+              <span class="lt-text"><strong>Weather &amp; rain</strong><small>Wind, waves &amp; rain radar</small></span>
+              <span class="lt-sw" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+      </div>`;
+    layersBtn = wrap.querySelector('.layers-btn');
+    layersPop = wrap.querySelector('.layers-pop');
+    layersBtn.addEventListener('click', (ev) => { ev.stopPropagation(); showLayers(layersPop.hidden); });
+    for (const b of layersPop.querySelectorAll('[data-base]')) {
+      b.addEventListener('click', (ev) => { ev.stopPropagation(); setBaseMap(b.dataset.base); });
     }
-    return box;
+    for (const b of layersPop.querySelectorAll('[data-overlay]')) {
+      b.addEventListener('click', (ev) => { ev.stopPropagation(); toggleOverlay(b.dataset.overlay); });
+    }
+    syncLayersUI();
+    return wrap;
   },
   onRemove() {},
 }, 'bottom-right');
+document.addEventListener('click', (ev) => { if (!ev.target.closest('.layers-wrap')) showLayers(false); });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') showLayers(false); });
 
 // Elevation tiles: Mapzen Terrarium on AWS Open Data (free, no key).
 const DEM = { type: 'raster-dem', encoding: 'terrarium', tileSize: 256, maxzoom: 13,
@@ -368,23 +457,6 @@ const RELIEF = {
   light: { 'hillshade-exaggeration': 0.75, 'hillshade-shadow-color': '#4A4436', 'hillshade-highlight-color': '#FFFFFF', 'hillshade-accent-color': '#6B6250' },
   dark: { 'hillshade-exaggeration': 0.7, 'hillshade-shadow-color': '#000000', 'hillshade-highlight-color': '#8A94A3', 'hillshade-accent-color': '#20252C' },
 };
-
-function toggleOverlay(key) {
-  overlays[key] = !overlays[key];
-  // One base map at a time: terrain and satellite replace each other.
-  const other = { terrain: 'satellite', satellite: 'terrain' }[key];
-  if (other && overlays[key] && overlays[other]) {
-    overlays[other] = false;
-    document.querySelector(`[data-overlay="${other}"]`).setAttribute('aria-pressed', 'false');
-  }
-  try { localStorage.setItem('overlays', JSON.stringify(overlays)); } catch { /* not remembered */ }
-  document.querySelector(`[data-overlay="${key}"]`).setAttribute('aria-pressed', String(overlays[key]));
-  if (key === 'weather' && overlays.weather) refreshRadar();
-  // Moving the depth layer above a newly chosen terrain or satellite map.
-  if (map.getLayer('depth') && (key === 'terrain' || key === 'satellite')) map.removeLayer('depth');
-  addOverlays();
-  updateWeather();
-}
 
 let reliefReady = false;
 map.once('idle', () => { reliefReady = true; addOverlays(); });
@@ -665,7 +737,22 @@ async function showDepth(at) {
   if (d?.depth == null) { popup.remove(); return; } // land, or outside the depth model
   popup.setText(`Depth about ${d.depth < 10 ? d.depth.toFixed(1) : Math.round(d.depth)} m`);
 }
+const hoverTip = $('#hover-tip');
+const canHover = matchMedia('(hover: hover)').matches;
 let hoverFrame = 0, hoverPoint = null, lastHoverAt = 0;
+function hideHoverTip() { hoverTip.hidden = true; }
+function showHoverTip(id, pt) {
+  const e = canHover && id != null ? state.ships.get(id) : null;
+  if (!e) { hoverTip.hidden = true; return; }
+  const spd = e.sog != null && e.sog >= 0.5 ? `${num(e.sog, 1)} kn` : 'Moored / anchored';
+  const extra = e.dest ? `${spd} → ${e.dest}` : spd;
+  hoverTip.innerHTML = `<span class="dot" style="background:${catColor(e.cat)}"></span><strong>${esc(e.name || `MMSI ${e.mmsi}`)}</strong><span>${esc(extra)}</span>`;
+  hoverTip.hidden = false;
+  const wrap = map.getContainer();
+  const x = Math.min(wrap.clientWidth - hoverTip.offsetWidth - 12, Math.max(12, pt.x + 14));
+  const y = pt.y > 56 ? pt.y - hoverTip.offsetHeight - 12 : pt.y + 18;
+  hoverTip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+}
 map.on('mousemove', (e) => {
   hoverPoint = e.point;
   if (hoverFrame) return;
@@ -673,9 +760,14 @@ map.on('mousemove', (e) => {
     hoverFrame = 0;
     if (ts - lastHoverAt < 50 || map.isMoving() || !hoverPoint) return;
     lastHoverAt = ts;
-    map.getCanvas().style.cursor = shipAt(hoverPoint) != null ? 'pointer' : '';
+    const id = shipAt(hoverPoint);
+    map.getCanvas().style.cursor = id != null ? 'pointer' : '';
+    showHoverTip(id, hoverPoint);
   });
 });
+map.getCanvas().addEventListener('mouseleave', hideHoverTip);
+map.on('movestart', hideHoverTip);
+map.on('click', hideHoverTip);
 map.on('dragstart', () => setFollowing(false));
 map.on('moveend', () => {
   const c = map.getCenter();
@@ -1370,12 +1462,22 @@ addEventListener('pagehide', saveShips);
 
 // ---------- selecting a ship ----------
 
+function syncShipUrl(id) {
+  try {
+    const u = new URL(location.href);
+    if (id != null) { u.searchParams.set('ship', String(id)); u.searchParams.delete('mmsi'); u.searchParams.delete('port'); }
+    else u.searchParams.delete('ship');
+    history.replaceState(null, '', u.pathname + (u.search || ''));
+  } catch { /* file:// or restricted */ }
+}
+
 let panelDirty = false;
 function select(id) {
   const e = state.ships.get(id);
   if (!e) return;
   state.selected = id;
   if (state.mode === 'demo') seedTrail(e);
+  syncShipUrl(id);
   setSelectedFilters();
   renderPanel();
   draw();
@@ -1403,6 +1505,7 @@ function keepShipVisible() {
 function deselect() {
   if (state.selected == null) return;
   state.selected = null;
+  syncShipUrl(null);
   setFollowing(false);
   setSelectedFilters();
   renderPanel();
@@ -1523,6 +1626,10 @@ function renderPanel() {
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
         <span>${state.following ? 'Stop following' : 'Follow'}</span>
       </button>
+      <button type="button" class="btn share" id="share" aria-label="Share a link to this ship" title="Share link">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>
+        <span>Share</span>
+      </button>
       <button type="button" class="btn more" id="more">${expanded ? 'Less' : 'More'}</button>
     </div>
     <p class="note">${state.mode === 'demo' ? 'Simulated ship: real ships appear once the app runs on Cloudflare with an aisstream.io key.'
@@ -1531,6 +1638,25 @@ function renderPanel() {
   $('#close').onclick = deselect;
   $('#dest-box').onclick = showRoute;
   $('#follow').onclick = () => setFollowing(!state.following);
+  $('#share').onclick = async () => {
+    const shareBtn = $('#share');
+    const url = `${location.origin}/?ship=${e.mmsi}`;
+    const title = `${e.name || `MMSI ${e.mmsi}`} – BoatLive`;
+    try {
+      if (navigator.share && phone.matches) {
+        await navigator.share({ title, url });
+        return;
+      }
+      await navigator.clipboard.writeText(url);
+      shareBtn.classList.add('copied');
+      shareBtn.querySelector('span').textContent = 'Copied';
+      setTimeout(() => {
+        if (!shareBtn.isConnected) return;
+        shareBtn.classList.remove('copied');
+        shareBtn.querySelector('span').textContent = 'Share';
+      }, 2000);
+    } catch { /* user cancelled or clipboard blocked */ }
+  };
   for (const b of panel.querySelectorAll('.tabs button')) {
     b.onclick = () => {
       panelTab = b.dataset.tab;
@@ -1555,7 +1681,11 @@ function showPhoto(e) {
   const name = (e.name || '').trim();
   if (!e.imo && name.length < 5) return; // its details have not arrived yet
   const key = `${e.imo || ''}|${name}`;
-  if (!photos.has(key)) {
+  const fresh = !photos.has(key);
+  if (fresh) {
+    fig.hidden = false;
+    fig.classList.remove('none');
+    fig.classList.add('loading');
     const q = new URLSearchParams({ ...(e.imo ? { imo: e.imo } : {}), ...(name ? { name } : {}) });
     photos.set(key, fetchJson(`/api/photo?${q}`).catch(() => { photos.delete(key); return { photo: null, failed: true }; }));
   }
@@ -1564,12 +1694,16 @@ function showPhoto(e) {
     const img = fig.querySelector('img'), cap = fig.querySelector('figcaption');
     const none = () => {
       fig.hidden = false;
+      fig.classList.remove('loading');
       fig.classList.add('none');
       cap.hidden = false;
       cap.textContent = p.failed ? 'The photo could not be loaded right now.' : 'No photo of this ship yet.';
     };
     if (!p.photo) { none(); return; }
-    img.onload = () => { fig.hidden = false; fig.classList.remove('none'); };
+    fig.hidden = false;
+    fig.classList.remove('none');
+    fig.classList.add('loading');
+    img.onload = () => { fig.hidden = false; fig.classList.remove('none', 'loading'); };
     img.onerror = () => { if (p.full && img.src !== p.full) img.src = p.full; else none(); };
     img.referrerPolicy = 'no-referrer';
     img.src = p.photo;
@@ -1655,18 +1789,26 @@ function tickPanel(e) {
   ]);
 }
 
-// ---------- swipe the sheet down to close it (phone) ----------
+// ---------- swipe the sheet up to expand or down to close it (phone) ----------
 
 let drag = null;
 panel.addEventListener('touchstart', (e) => {
   if (!phone.matches || e.touches.length !== 1) return;
-  if (panel.scrollTop > 0 && !e.target.closest('.handle')) return; // let the details scroll
-  drag = { y: e.touches[0].clientY, dy: 0 };
+  const onHandle = Boolean(e.target.closest('.handle'));
+  if (panel.scrollTop > 0 && !onHandle) return; // let the details scroll
+  drag = { y: e.touches[0].clientY, dy: 0, onHandle };
   panel.style.transition = 'none';
 }, { passive: true });
 panel.addEventListener('touchmove', (e) => {
   if (!drag) return;
-  drag.dy = Math.max(0, e.touches[0].clientY - drag.y);
+  const raw = e.touches[0].clientY - drag.y;
+  // Dragging upward on a collapsed sheet expands it; dragging downward collapses/closes it.
+  if (raw < 0 && !panel.classList.contains('expanded') && (drag.onHandle || panel.scrollTop === 0)) {
+    drag.dy = raw;
+    e.preventDefault();
+    return;
+  }
+  drag.dy = Math.max(0, raw);
   if (drag.dy > 0) e.preventDefault(); // no page bounce while dragging
   panel.style.transform = drag.dy ? `translateY(${drag.dy}px)` : '';
 }, { passive: false });
@@ -1675,6 +1817,14 @@ panel.addEventListener('touchend', () => {
   const { dy } = drag;
   drag = null;
   panel.style.transition = 'transform .2s ease-out';
+  if (dy < -45 && !panel.classList.contains('expanded')) {
+    panel.style.transition = '';
+    panel.style.transform = '';
+    panel.classList.add('expanded');
+    renderPanel();
+    keepShipVisible();
+    return;
+  }
   if (dy < 80) { panel.style.transform = ''; return; }
   if (panel.classList.contains('expanded') && dy < 250) {
     // A short pull on the full sheet folds it back to the summary.
@@ -1702,15 +1852,37 @@ const q = $('#q');
 const results = $('#results');
 let searchTimer;
 const qClear = $('#q-clear');
+function showPopularPlaces() {
+  results.innerHTML = `<li class="group-hdr">Popular areas &amp; ports</li>` + POPULAR_PLACES.map((p, i) =>
+    `<li><button type="button" data-pop="${i}"><svg class="pin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${p.board
+      ? '<circle cx="12" cy="5" r="2"/><path d="M12 7v14M5 13a7 7 0 0 0 14 0M8 11h8"/>'
+      : '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>'}</svg>
+      <span>${esc(p.name)}</span><span class="kind">${esc(p.detail)}</span></button></li>`).join('');
+  results.hidden = false;
+  results.querySelectorAll('[data-pop]').forEach((b) => {
+    b.onclick = () => {
+      const p = POPULAR_PLACES[b.dataset.pop];
+      results.hidden = true;
+      setFollowing(false);
+      map.flyTo({ center: p.center, zoom: p.zoom });
+      if (p.board) {
+        const bp = BOARD_PORTS.find((x) => x.name === p.board);
+        if (bp) openBoard(bp);
+      }
+    };
+  });
+}
+q.addEventListener('focus', () => { if (!q.value.trim()) showPopularPlaces(); });
 q.addEventListener('input', () => {
   qClear.hidden = !q.value;
   clearTimeout(searchTimer);
+  if (!q.value.trim()) { showPopularPlaces(); return; }
   searchTimer = setTimeout(search, 250);
 });
 qClear.addEventListener('click', () => {
   q.value = '';
   qClear.hidden = true;
-  results.hidden = true;
+  showPopularPlaces();
   q.focus();
 });
 q.addEventListener('keydown', (e) => {
@@ -1928,22 +2100,51 @@ function huntMany(text, ids) {
 
 // ---------- filters ----------
 
+function syncChips() {
+  const keys = Object.keys(CATS);
+  const allOn = keys.every((k) => state.show[k]);
+  const allBtn = $('.chips [data-all]');
+  if (allBtn) {
+    allBtn.setAttribute('aria-pressed', String(allOn));
+    allBtn.title = allOn ? 'All ship types shown' : 'Show all ship types';
+  }
+  document.querySelectorAll('.chips button[data-cat]').forEach((b) => {
+    b.setAttribute('aria-pressed', String(state.show[b.dataset.cat]));
+  });
+}
 function buildChips() {
-  $('#chips').innerHTML = Object.entries(CATS).map(([k, c]) =>
-    `<button type="button" data-cat="${k}" aria-pressed="${state.show[k]}"><i></i>${c.label}<small></small></button>`).join('');
-  document.querySelectorAll('.chips button').forEach((b) => {
-    b.style.setProperty('--c', catColor(b.dataset.cat));
+  $('#chips').innerHTML = `<button type="button" class="chip-all" data-all aria-pressed="true">All</button>`
+    + Object.entries(CATS).map(([k, c]) =>
+      `<button type="button" data-cat="${k}" aria-pressed="${state.show[k]}" title="Click to toggle · Double-click for only ${c.label}"><i></i>${c.label}<small></small></button>`).join('');
+  $('.chips [data-all]').addEventListener('click', () => {
+    for (const k of Object.keys(CATS)) state.show[k] = true;
+    store.set('show', state.show);
+    syncChips();
+    draw();
+  });
+  document.querySelectorAll('.chips button[data-cat]').forEach((b) => {
+    const k = b.dataset.cat;
+    b.style.setProperty('--c', catColor(k));
     b.addEventListener('click', () => {
-      const k = b.dataset.cat;
       state.show[k] = !state.show[k];
-      b.setAttribute('aria-pressed', String(state.show[k]));
       store.set('show', state.show);
+      syncChips();
+      draw();
+    });
+    b.addEventListener('dblclick', (ev) => {
+      ev.preventDefault();
+      const keys = Object.keys(CATS);
+      const onlyThis = keys.every((x) => state.show[x] === (x === k));
+      for (const x of keys) state.show[x] = onlyThis ? true : x === k;
+      store.set('show', state.show);
+      syncChips();
       draw();
     });
   });
+  syncChips();
 }
 function refreshChips() {
-  document.querySelectorAll('.chips button').forEach((b) => {
+  document.querySelectorAll('.chips button[data-cat]').forEach((b) => {
     const n = state.counts[b.dataset.cat] || 0;
     b.lastElementChild.textContent = n ? n.toLocaleString() : '';
   });
@@ -2160,7 +2361,31 @@ document.addEventListener('dblclick', (e) => {
   if (!e.target.closest('#map')) e.preventDefault();
 }, { passive: false });
 
+// ---------- collapsible legend ----------
+
+const legendBtn = $('#legend-btn'), legendList = $('#legend-list');
+const showLegend = (on) => { legendList.hidden = !on; legendBtn.setAttribute('aria-expanded', String(on)); };
+legendBtn.addEventListener('click', (ev) => { ev.stopPropagation(); showLegend(legendList.hidden); });
+document.addEventListener('click', (ev) => { if (!ev.target.closest('.legend-wrap')) showLegend(false); });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') showLegend(false); });
+
 // ---------- start ----------
+
+function openDeepLink() {
+  if (deepPort?.board) {
+    const bp = BOARD_PORTS.find((x) => x.name === deepPort.board);
+    if (bp) openBoard(bp);
+  }
+  if (!deepShip) return;
+  const cached = state.ships.get(deepShip);
+  if (cached?.lat != null) {
+    const p = posNow(cached, Date.now());
+    map.jumpTo({ center: [p[1], p[0]], zoom: Math.max(map.getZoom(), 11) });
+    select(deepShip);
+  } else if (state.mode === 'live') {
+    findShip({ mmsi: deepShip });
+  }
+}
 
 buildChips();
 applyTheme();
@@ -2188,6 +2413,7 @@ if (location.protocol === 'http:' || location.protocol === 'https:') {
     ws = null;
     startDemo(health ? 'add your aisstream.io key on Cloudflare for real ships' : 'deploy to Cloudflare for real ships');
   }
+  openDeepLink();
   draw();
 })();
 startOnVisitorCountry();
@@ -2263,6 +2489,14 @@ const BOARD_PORTS = [
 ];
 const boardBox = $('#board');
 let boardPort = null;
+function liveVesselByName(name) {
+  const k = shipKey(name);
+  if (!k) return null;
+  for (const e of state.ships.values()) {
+    if (e.lat != null && shipKey(e.name) === k) return e;
+  }
+  return null;
+}
 function boardRows(port, now, leaving) {
   const named = (key) => ferries.ports[key]?.[0] === port.name;
   const time = (m) => new Date(m * MIN).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: port.tz });
@@ -2277,7 +2511,10 @@ function boardRows(port, now, leaving) {
     const [label, cls] = x[7] === 'Delayed' ? ['Delayed', 'late'] : now >= arr ? ['Arrived', 'done']
       : now >= dep ? (leaving ? ['Departed', 'done'] : ['At sea', 'sea']) : ['On time', ''];
     const other = ferries.ports[leaving ? x[2] : x[1]]?.[0] || '';
-    return `<tr><td>${time(leaving ? x[3] : x[4])}</td><td>${leaving ? 'to' : 'from'} ${esc(other)}<small>${esc([x[6], ferries.operators[x[0]]].filter(Boolean).join(' · '))}</small></td><td class="st ${cls}">${label}</td></tr>`;
+    const vessel = x[6] ? String(x[6]).trim() : '';
+    const live = vessel && liveVesselByName(vessel);
+    const meta = [vessel, ferries.operators[x[0]]].filter(Boolean).join(' · ');
+    return `<tr${vessel ? ` class="vessel" data-vessel="${esc(vessel)}" title="Track ${esc(vessel)} on the map"` : ''}><td>${time(leaving ? x[3] : x[4])}</td><td>${leaving ? 'to' : 'from'} ${esc(other)}<small>${esc(meta)}${live ? '<span class="v-go" aria-hidden="true">↗</span>' : ''}</small></td><td class="st ${cls}">${label}</td></tr>`;
   }).join('')}</table>`;
 }
 function renderBoard() {
@@ -2287,6 +2524,19 @@ function renderBoard() {
   $('#board-dep').innerHTML = boardRows(boardPort, now, true);
   $('#board-arr').innerHTML = boardRows(boardPort, now, false);
 }
+boardBox.addEventListener('click', (ev) => {
+  const row = ev.target.closest('tr[data-vessel]');
+  if (!row) return;
+  const vessel = row.dataset.vessel;
+  const e = liveVesselByName(vessel);
+  if (e) {
+    const p = posNow(e, Date.now());
+    map.flyTo({ center: [p[1], p[0]], zoom: Math.max(map.getZoom(), 11.5) });
+    select(e.mmsi);
+  } else if (state.mode === 'live') {
+    findByName(vessel.toUpperCase());
+  }
+});
 function openBoard(port) {
   closeCam();
   boardPort = port;
