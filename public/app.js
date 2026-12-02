@@ -2467,6 +2467,7 @@ function sizeCam(big) {
   $('#cam-size').setAttribute('aria-label', big ? 'Make the webcam smaller' : 'Enlarge the webcam');
 }
 $('#cam-size').addEventListener('click', () => sizeCam(!camBox.classList.contains('big')));
+const deepCam = (urlParams.get('cam') || '').trim().toLowerCase();
 fetchJson('data/webcams.json').then((cams) => {
   for (const c of cams) {
     const el = document.createElement('button');
@@ -2478,6 +2479,14 @@ fetchJson('data/webcams.json').then((cams) => {
     el.addEventListener('click', (ev) => { ev.stopPropagation(); openCam(c); });
     new maplibregl.Marker({ element: el }).setLngLat([c.lon, c.lat]).addTo(map);
     el.setAttribute('aria-label', `Live webcam: ${c.name}`); // the marker replaces it with "Map marker"
+  }
+  if (deepCam) {
+    const hit = cams.find((c) => c.id.toLowerCase() === deepCam);
+    if (hit) {
+      moved = true;
+      map.jumpTo({ center: [hit.lon, hit.lat], zoom: 12.2 });
+      openCam(hit);
+    }
   }
 }).catch(() => { /* no webcams, the map works without them */ });
 

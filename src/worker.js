@@ -18,8 +18,17 @@
 //
 // /api/stream also takes {"boxes": [...], "mmsi": [235000000]}: only those ships, used to find one anywhere.
 
+import { renderPortsIndex, renderPortPage, renderWebcamsPage } from './pages.js';
+
 const UPSTREAM = 'https://stream.aisstream.io/v0/stream';
 const AIS_TYPES = ['PositionReport', 'StandardClassBPositionReport', 'ExtendedClassBPositionReport', 'ShipStaticData', 'StaticDataReport'];
+
+function withRobotsPolicy(url, res) {
+  if (!url.hostname.endsWith('.workers.dev')) return res;
+  const headers = new Headers(res.headers);
+  headers.set('X-Robots-Tag', 'noindex, nofollow');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -38,13 +47,26 @@ export default {
       return json({ error: err.message }, 502);
     }
     if (url.pathname.startsWith('/api/')) return json({ error: 'not found' }, 404);
-    const res = await env.ASSETS.fetch(request);
-    if (url.hostname.endsWith('.workers.dev')) {
-      const headers = new Headers(res.headers);
-      headers.set('X-Robots-Tag', 'noindex, nofollow');
-      return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+
+    // Canonicalise trailing slashes on SEO directory/port pages.
+    if (url.pathname === '/ports/' || url.pathname === '/webcams/' || /^\/ports\/[a-z0-9-]+\/$/.test(url.pathname)) {
+      return Response.redirect(`${url.origin}${url.pathname.slice(0, -1)}`, 301);
     }
-    return res;
+    if (url.pathname === '/ports') {
+      return withRobotsPolicy(url, await renderPortsIndex(env, liveSailingsData));
+    }
+    if (url.pathname === '/webcams') {
+      return withRobotsPolicy(url, await renderWebcamsPage(env));
+    }
+    const portMatch = url.pathname.match(/^\/ports\/([a-z0-9-]+)$/);
+    if (portMatch) {
+      const page = await renderPortPage(portMatch[1], env, liveSailingsData);
+      if (page) return withRobotsPolicy(url, page);
+      return withRobotsPolicy(url, new Response('Port not found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
+    }
+
+    const res = await env.ASSETS.fetch(request);
+    return withRobotsPolicy(url, res);
   },
 };
 
@@ -533,7 +555,7 @@ async function dfdsSailings(env) {
   return out;
 }
 
-async function sailings(env) {
+async function liveSailingsData(env) {
   const [po, irish, dfds] = await Promise.all([poSailings(), irishSailings(), dfdsSailings(env)]);
   const key = (x) => `${x[4].toUpperCase().replace(/^(MS|MV)\s+/, '').replace(/^(P&O|ISLE OF)\s+/, '')}|${Math.round(x[2] / 10)}`;
   const seen = new Set(irish.map(key));
@@ -552,7 +574,11 @@ async function sailings(env) {
     out.sailings.push([2, `dfds:${a[0]}`, `dfds:${b[0]}`, dep, arr, `${a[0]} – ${b[0]}`]);
   }
   out.sailings.sort((x, y) => x[3] - y[3]);
-  return json(out, 200, { 'Cache-Control': 'public, max-age=600' });
+  return out;
+}
+
+async function sailings(env) {
+  return json(await liveSailingsData(env), 200, { 'Cache-Control': 'public, max-age=600' });
 }
 
 // Sea depth at a point, from the EMODnet Bathymetry model (European seas, CC BY 4.0).

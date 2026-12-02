@@ -8,7 +8,7 @@ keep_vars = true
 [assets]
 directory = "./public"
 binding = "ASSETS"
-run_worker_first = ["/api/*", "/"]
+run_worker_first = ["/api/*", "/", "/ports", "/ports/*", "/webcams", "/webcams/"]
 
 # The aisstream.io key is a secret, not a variable: `npx wrangler secret put AISSTREAM_API_KEY`
 # (or Settings → Variables and Secrets in the dashboard).
