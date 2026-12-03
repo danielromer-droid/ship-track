@@ -170,9 +170,15 @@ dialog.info a { color: var(--accent); }
 dialog.info form { display: flex; justify-content: flex-end; margin-top: 8px; }
 dialog.info .btn { flex: none; padding: 0 24px; }
 
-.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chips {
+  display: flex; flex-wrap: nowrap; gap: 6px; align-items: center;
+  overflow-x: auto; scrollbar-width: none; min-width: 0;
+}
+.chips::-webkit-scrollbar { display: none; }
+@media (max-width: 1740px) { .chips { flex-basis: 100%; } }
+@media (min-width: 1741px) { .bar { flex-wrap: nowrap; } }
 .chips button {
-  height: 34px; padding: 0 12px; border-radius: 17px; font-size: 13px; font-weight: 500;
+  flex: none; height: 34px; padding: 0 12px; border-radius: 17px; font-size: 13px; font-weight: 500;
   border: 1px solid var(--line); background: var(--surface); color: var(--ink);
   transition: background .15s, border-color .15s, opacity .15s;
 }

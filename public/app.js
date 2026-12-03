@@ -240,7 +240,14 @@ map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom
 // Two scale bars at top-right: kilometres on top, nautical miles below.
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric', maxWidth: 110 }), 'top-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'nautical', maxWidth: 110 }), 'top-right');
-new ResizeObserver(() => map.resize()).observe($('#map'));
+let lastMapW = 0, lastMapH = 0;
+new ResizeObserver((entries) => {
+  const r = entries[0]?.contentRect;
+  const w = r ? Math.round(r.width) : 0, h = r ? Math.round(r.height) : 0;
+  if (w === lastMapW && h === lastMapH) return;
+  lastMapW = w; lastMapH = h;
+  map.resize();
+}).observe($('#map'));
 darkQuery.addEventListener('change', () => applyTheme());
 
 // ---------- which way the phone points ----------
@@ -700,6 +707,7 @@ map.on('style.load', () => {
       paint: { 'text-color': ink, 'text-halo-color': ground, 'text-halo-width': 2 } });
   }
   routeDrawn = false;
+  hullsDrawn = false;
   addOverlays();
   setSelectedFilters();
   draw();
@@ -874,7 +882,7 @@ const heading = (e) => (e.hdg != null ? e.hdg : e.cog);
 
 // ---------- drawing, once a second ----------
 
-let frame = 0;
+let frame = 0, hullsDrawn = false;
 function draw() {
   if (document.hidden) return;
   const now = Date.now();
@@ -913,7 +921,10 @@ function draw() {
     if (big) hulls.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [hullOutline(lat, lon, dir, e.dim)] },
       properties: { id: e.mmsi, cat: e.cat, sel: props.sel, mv } });
   }
-  map.getSource('hulls')?.setData({ type: 'FeatureCollection', features: hulls });
+  if (hulls.length || hullsDrawn) {
+    hullsDrawn = hulls.length > 0;
+    map.getSource('hulls')?.setData({ type: 'FeatureCollection', features: hulls });
+  }
   features.sort((a, c) => a.properties.sel - c.properties.sel); // selected ship on top
   map.getSource('ships')?.setData({ type: 'FeatureCollection', features });
   state.counts = counts;
@@ -2429,7 +2440,7 @@ function openDeepLink() {
 
 buildChips();
 applyTheme();
-setInterval(draw, 1000);
+setInterval(() => { if (!map.isMoving()) draw(); }, 1000);
 if (location.protocol === 'http:' || location.protocol === 'https:') {
   state.mode = 'live';
   loadShips();
