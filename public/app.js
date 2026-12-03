@@ -220,7 +220,7 @@ const map = new maplibregl.Map({
   pitchWithRotate: false,
   touchPitch: false,
   attributionControl: { compact: true, customAttribution: [
-    'Ships: <a href="https://openwaters.io">Open Waters AIS</a> (<a href="https://opendatacommons.org/licenses/odbl/">ODbL</a>), <a href="https://www.aishub.net">AISHub</a>, <a href="https://www.digitraffic.fi/en/">Fintraffic</a> (CC BY 4.0), <a href="https://www.barentswatch.no">Kystverket / BarentsWatch</a> (NLOD 2.0), <a href="https://aisstream.io">aisstream.io</a>',
+    'Ships: <a href="https://openwaters.io">Open Waters AIS</a> (<a href="https://opendatacommons.org/licenses/odbl/">ODbL</a>), <a href="https://www.aishub.net">AISHub</a>, <a href="https://www.digitraffic.fi/en/">Fintraffic</a>, <a href="https://www.barentswatch.no">Kystverket</a>, <a href="https://aisstream.io">aisstream.io</a>',
     'Weather: <a href="https://open-meteo.com">Open-Meteo</a>, <a href="https://www.rainviewer.com">RainViewer</a>',
   ] },
 });
@@ -472,7 +472,8 @@ function addOverlays() {
   if (reliefReady && !overlays.satellite && !overlays.terrain) {
     if (!map.getSource('dem')) map.addSource('dem', DEM);
     if (!map.getLayer('relief')) {
-      map.addLayer({ id: 'relief', type: 'hillshade', source: 'dem', paint: RELIEF[isDark() ? 'dark' : 'light'] }, firstLabel?.id || ours);
+      const reliefBefore = map.getLayer('water') ? 'water' : firstLabel?.id || ours;
+      map.addLayer({ id: 'relief', type: 'hillshade', source: 'dem', paint: RELIEF[isDark() ? 'dark' : 'light'] }, reliefBefore);
     }
   }
   if (map.getLayer('relief')) {
@@ -877,12 +878,14 @@ function draw() {
   const now = Date.now();
   const b = map.getBounds();
   const lngC = map.getCenter().lng;
-  const padLat = (b.getNorth() - b.getSouth()) * 0.05, padLng = (b.getEast() - b.getWest()) * 0.05;
-  const S0 = b.getSouth() - padLat, N0 = b.getNorth() + padLat, W0 = b.getWest() - padLng, E0 = b.getEast() + padLng;
+  const S = b.getSouth(), N = b.getNorth(), W = b.getWest(), E = b.getEast();
+  const padLat = (N - S) * 0.25, padLng = (E - W) * 0.25;
+  const S0 = S - padLat, N0 = N + padLat, W0 = W - padLng, E0 = E + padLng;
   const counts = Object.fromEntries(Object.keys(CATS).map((k) => [k, 0]));
   const labels = map.getZoom() >= 11;
   state.positions.clear();
   const features = [], hulls = [];
+  let inView = 0;
   const zoomScale = 40_075_016.686 / (512 * 2 ** map.getZoom());
   const mpp = (lat) => zoomScale * Math.cos((lat * Math.PI) / 180); // metres per screen pixel
   for (const e of state.ships.values()) {
@@ -891,9 +894,11 @@ function draw() {
     let [lat, lon] = posNow(e, now);
     lon += 360 * Math.round((lngC - lon) / 360); // nearest copy of the world
     if (lat < S0 || lat > N0 || lon < W0 || lon > E0) continue;
-    counts[e.cat]++;
+    const vis = lat >= S && lat <= N && lon >= W && lon <= E;
+    if (vis) counts[e.cat]++;
     const sel = e.mmsi === state.selected;
     if (!state.show[e.cat] && !sel) continue;
+    if (vis) inView++;
     state.positions.set(e.mmsi, [lat, lon]);
     const h = heading(e);
     const mv = e.sog >= 0.5 && h != null ? 1 : 0;
@@ -925,7 +930,7 @@ function draw() {
   if (state.mode === 'live' && !statusEl.classList.contains('demo') && (ws?.readyState === 1 || extraFresh || (state.ships.size > 0 && !statusEl.classList.contains('error')))) {
     if (ws?.readyState === 1 || extraFresh) statusEl.classList.remove('error');
     statusEl.textContent = state.ships.size
-      ? `${features.length.toLocaleString()} ships in view${ws?.readyState === 1 ? ` · ${state.rate.toLocaleString(undefined, { maximumFractionDigits: state.rate < 10 ? 1 : 0 })} reports/s` : ''}`
+      ? `${inView.toLocaleString()} ${inView === 1 ? 'ship' : 'ships'} in view${ws?.readyState === 1 ? ` · ${state.rate.toLocaleString(undefined, { maximumFractionDigits: state.rate < 10 ? 1 : 0 })} reports/s` : ''}`
       : 'Live · waiting for the first ships…';
   }
 }
