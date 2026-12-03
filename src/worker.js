@@ -888,7 +888,9 @@ async function extra(url, env, ctx) {
   const box = (url.searchParams.get('box') || '').split(',').map(Number);
   if (box.length !== 4 || box.some((v) => !Number.isFinite(v))) return json({ error: 'box must be s,w,n,e' }, 400);
   const [s, w, n, e] = box;
-  const inside = (lat, lon) => lat >= s && lat <= n && (w <= e ? lon >= w && lon <= e : lon >= w || lon <= e);
+  const pad = Math.max(Math.abs(n - s), Math.abs(e - w)) < 2 ? 0.2 : 0;
+  const s0 = s - pad, n0 = n + pad, w0 = w - pad, e0 = e + pad;
+  const inside = (lat, lon) => lat >= s0 && lat <= n0 && (w <= e ? lon >= w0 && lon <= e0 : lon >= w0 || lon <= e0);
   const [ow, dt] = await Promise.allSettled([
     openWatersExtra(box, env, ctx, inside),
     digitrafficExtra(box, ctx, inside),

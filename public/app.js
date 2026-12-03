@@ -988,7 +988,7 @@ function onAis(m) {
 // Where a ship is now: its last report, carried forward along its course when under way.
 function posNow(e, now) {
   const age = now - e.t;
-  if (e.sog >= 0.5 && e.cog != null && age > 0 && age < DR_MAX_MS) return move([e.lat, e.lon], e.cog, e.sog * (NM / 3600) * (age / 1000));
+  if (e.sog >= 0.5 && e.cog != null && age > 0) return move([e.lat, e.lon], e.cog, e.sog * (NM / 3600) * (Math.min(age, DR_MAX_MS) / 1000));
   return [e.lat, e.lon];
 }
 const heading = (e) => (e.hdg != null ? e.hdg : e.cog);
