@@ -370,7 +370,7 @@ dialog.info .btn { flex: none; padding: 0 24px; }
 .route-btn:not(:disabled):hover { box-shadow: inset 0 0 0 2px var(--c); }
 .muted { color: var(--muted); }
 .photo { margin: 0; position: relative; }
-.photo .frame { display: block; border-radius: 10px; overflow: hidden; background: var(--surface-2); height: 86px; }
+.photo .frame { position: relative; display: block; border-radius: 10px; overflow: hidden; background: var(--surface-2); height: 86px; }
 .photo.loading .frame {
   background: linear-gradient(90deg, var(--surface-2) 25%, var(--line) 50%, var(--surface-2) 75%);
   background-size: 200% 100%; animation: photo-shimmer 1.25s ease-in-out infinite;
@@ -378,14 +378,64 @@ dialog.info .btn { flex: none; padding: 0 24px; }
 .photo.loading img { opacity: 0; }
 @keyframes photo-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .photo.loading .frame { animation: none; } }
-.photo img { display: block; width: 100%; height: 100%; object-fit: cover; transition: opacity .2s ease; }
+.photo img { display: block; width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; transition: opacity .2s ease; }
 .photo.none { display: none; }
+.photo-nav {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 2;
+  width: 24px; height: 24px; border-radius: 50%; padding: 0;
+  display: grid; place-items: center; font-size: 17px; line-height: 1;
+  background: rgba(14, 18, 24, .62); color: #F5F7FA; border: 1px solid rgba(255, 255, 255, .18);
+  transition: background .15s, transform .15s;
+}
+.photo-nav:hover { background: rgba(14, 18, 24, .88); }
+.photo-nav.prev { left: 6px; }
+.photo-nav.next { right: 6px; }
+.photo-nav[hidden] { display: none; }
+.photo-count {
+  position: absolute; top: 5px; right: 6px; z-index: 2; padding: 1px 6px; border-radius: 4px;
+  background: rgba(14, 18, 24, .68); color: #E6EAF0; font-size: 10px; font-weight: 600;
+  line-height: 1.35; font-variant-numeric: tabular-nums; pointer-events: none;
+}
+.photo-count[hidden] { display: none; }
 .photo figcaption {
   position: absolute; right: 6px; bottom: 5px; max-width: calc(100% - 12px); margin: 0; padding: 1px 6px;
   border-radius: 4px; background: rgba(14, 18, 24, .68); color: #E6EAF0; font-size: 10px; line-height: 1.35;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
 }
 .photo figcaption[hidden] { display: none; }
+.lightbox {
+  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 20px;
+  background: rgba(8, 11, 16, .86); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.lightbox[hidden] { display: none; }
+.lb-stage {
+  position: relative; max-width: min(960px, 94vw); max-height: 88vh;
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+.lb-stage img {
+  display: block; max-width: 100%; max-height: calc(88vh - 44px); border-radius: 12px;
+  background: #10141B; box-shadow: 0 20px 60px rgba(0, 0, 0, .55); object-fit: contain;
+}
+.lb-close {
+  position: absolute; top: -12px; right: -12px; width: 34px; height: 34px; border-radius: 50%;
+  background: rgba(20, 25, 34, .92); color: #F5F7FA; border: 1px solid rgba(255, 255, 255, .2);
+  font-size: 22px; line-height: 1; display: grid; place-items: center;
+}
+.lb-close:hover { background: #1E242D; }
+.lb-nav {
+  position: absolute; top: 45%; transform: translateY(-50%); width: 38px; height: 38px; border-radius: 50%;
+  background: rgba(20, 25, 34, .78); color: #F5F7FA; border: 1px solid rgba(255, 255, 255, .2);
+  font-size: 26px; line-height: 1; display: grid; place-items: center;
+}
+.lb-nav:hover { background: rgba(20, 25, 34, .96); }
+.lb-nav.prev { left: 10px; }
+.lb-nav.next { right: 10px; }
+.lb-nav[hidden] { display: none; }
+.lb-bar {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 6px 12px;
+  color: #E6EAF0; font-size: 13px; text-align: center;
+}
+.lb-meta { color: #A6B0C2; font-size: 12px; }
 .actions { display: flex; gap: 8px; }
 .btn {
   flex: 1; height: 36px; border-radius: 10px; font-size: 13.5px; font-weight: 600;

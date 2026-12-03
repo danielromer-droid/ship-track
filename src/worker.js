@@ -500,64 +500,197 @@ async function search(url, ctx) {
 }
 
 // ---------- ship photos ----------
-// Photos come from the free media library behind Wikipedia, which files ships by IMO number
-// ("Category:IMO 9811000"); Wikidata also links many IMO numbers to a photo. Only real outside
-// views of ships are kept, and only public-domain or Creative Commons BY / BY-SA ones: the
-// latter need the photographer and licence named, which the page shows as plain text.
-// Answers, found or not, are cached for a week.
+// Photos come from the free media library behind Wikipedia (Wikimedia Commons), which files ships
+// by IMO number ("Category:IMO 9811000" -> ship-name subcategories) and MMSI; Wikidata also links
+// IMO numbers to a lead photo (P18) and Commons category (P373). Only real outside views of ships
+// are kept, and only public-domain or Creative Commons BY / BY-SA ones: the latter need the
+// photographer and licence named, which the page shows as plain text. Up to 8 photos are returned
+// per ship and cached for a week.
 
 const WIKI_UA = 'ship-track/1.0 (https://github.com/danielromer-droid/ship-track)';
 const COMMONS = 'https://commons.wikimedia.org/w/api.php?format=json&formatversion=2&origin=*';
 const IMAGE_INFO = '&prop=imageinfo|categories&clshow=!hidden&cllimit=max'
   + '&iiprop=url|mime|size|extmetadata&iiurlwidth=800&iiextmetadatafilter=Artist|LicenseShortName';
-const SHIP_CATEGORY = /\bIMO \d{7}\b|ship|vessel|ferr(y|ies)|tanker|carrier|boat|tug|yacht|trawler|dredger|cruise|freighter|barge|liner|coaster|reefer|ro-ro|container|navy|naval/i;
-const NOT_OUTSIDE_VIEW = /interior|inside|cabin|wheelhouse|engine|lounge|restaurant|plan\b|plans\b|map|logo|emblem|crest|badge|flag|crew|captain|menu|ticket|model|drawing|diagram|poster|stamp|coin|postcard|sign\b|plaque|bell|propeller|anchor|funnel|figurehead|lifeboat|corridor|stair|atrium|theat(er|re)|pool|spa\b|casino|suite|stateroom|toilet|kitchen|galley|ceremony|christening|portrait|people|museum|screenshot|document/i;
+const SHIP_CATEGORY = /\b(?:IMO \d{7}|MMSI \d{9})\b|ship|vessel|ferr(y|ies)|tanker|carrier|boat|tug|yacht|trawler|dredger|cruise|freighter|barge|liner|coaster|reefer|ro-ro|container|navy|naval|watercraft|catamaran|lifeboat|icebreaker|schooner|ketch|navire|bateau|schiff|schip|f[äa]hre|fartyg|barco|nave|traghetto/i;
+const NOT_OUTSIDE_VIEW = /interior|inside|cabin|wheelhouse|engine|lounge|restaurant|plan\b|plans\b|map|logo|emblem|crest|badge|flag|crew|captain|menu|ticket|model|drawing|diagram|poster|stamp|coin|postcard|sign\b|plaque|bell|propeller|anchor|funnel|figurehead|lifeboat|lifebuoy|lifering|preserver|corridor|stair|atrium|theat(er|re)|pool|spa\b|casino|suite|stateroom|toilet|kitchen|galley|cafeteria|buffet|ceremony|christening|portrait|people|museum|screenshot|document/i;
 const NOT_OUTSIDE_CATEGORY = /interior|engine room|wheelhouse|ship bridges|bridges of ships|deck plan|cabins|crew|ship models|models of|drawings|diagrams|logos|maps\b|people/i;
 const FREE = /^(public domain|pd\b|cc0)/i;
 const CREDITED = /^cc[- ]by(-sa)?[- ]\d/i;
+const MAX_PHOTOS = 8;
+
+const normShip = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+
+function shipSearchCandidates(raw) {
+  const base = String(raw || '').replace(/[_]+/g, ' ').replace(/\.(?=[A-Za-z])/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48);
+  const out = [];
+  const add = (s) => {
+    const t = s.trim();
+    if (normShip(t).length >= 5 && !out.some((x) => normShip(x) === normShip(t))) out.push(t);
+  };
+  if (base) add(base);
+  const stripped = base
+    .replace(/^(?:F\.?\/?V|M\.?\/?V|M\.?S\.?|S\.?\/?V|R\.?\/?V|T\.?\/?S|M\.?Y\.?|S\.?Y\.?|HMS|RNLB)\s+/i, '')
+    .replace(/^[A-Z]{1,3}[- ]?\d{1,4}\s+/i, '')
+    .replace(/\s+[A-Z]{1,3}\d{1,4}$/i, '');
+  if (stripped && stripped !== base) add(stripped);
+  return out;
+}
 
 async function photo(url, ctx) {
   const imo = (url.searchParams.get('imo') || '').trim();
-  const name = (url.searchParams.get('name') || '').toUpperCase().replace(/[^A-Z0-9 .-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+  const mmsi = (url.searchParams.get('mmsi') || '').trim();
+  const rawName = (url.searchParams.get('name') || '').trim().slice(0, 50);
+  const nameNorm = normShip(rawName);
+  const candidates = shipSearchCandidates(rawName);
   if (imo && !/^\d{7}$/.test(imo)) return json({ error: 'imo must be 7 digits' }, 400);
-  if (!imo && name.length < 5) return json({ error: 'give an imo number or a ship name' }, 400);
+  if (mmsi && !/^\d{9}$/.test(mmsi)) return json({ error: 'mmsi must be 9 digits' }, 400);
+  if (!imo && !mmsi && !candidates.length) return json({ error: 'give an imo number or a ship name' }, 400);
+
   const cache = caches.default;
-  const cacheKey = new Request(`https://cache.ship-track/photo/v3?imo=${imo}&name=${encodeURIComponent(name)}`);
+  const cacheKey = new Request(`https://cache.ship-track/photo/v4?imo=${imo}&mmsi=${mmsi}&name=${encodeURIComponent(nameNorm)}`);
   const hit = await cache.match(cacheKey);
   if (hit) return hit;
-  const wiki = (u) => fetch(u, { headers: { 'User-Agent': WIKI_UA, Accept: 'application/json' } })
+
+  const wiki = (u, ms = 6000) => fetch(u, { headers: { 'User-Agent': WIKI_UA, Accept: 'application/json' }, signal: AbortSignal.timeout(ms) })
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`photo search answered ${r.status}`))));
 
+  const fetchCatFiles = (catTitle, limit = 20) => wiki(
+    `${COMMONS}&action=query&generator=categorymembers&gcmtype=file&gcmlimit=${limit}`
+    + `&gcmtitle=${encodeURIComponent(catTitle)}${IMAGE_INFO}`,
+  ).then((d) => d.query?.pages || []).catch(() => []);
+
+  const fetchCatTree = async (rootTitle) => {
+    const d = await wiki(
+      `${COMMONS}&action=query&list=categorymembers&cmtype=file|subcat&cmlimit=25&cmtitle=${encodeURIComponent(rootTitle)}`,
+    ).catch(() => null);
+    const members = d?.query?.categorymembers || [];
+    if (!members.length) return [];
+    const hasFiles = members.some((m) => m.ns === 6);
+    const subcats = members
+      .filter((m) => m.ns === 14 && !NOT_OUTSIDE_CATEGORY.test(m.title))
+      .map((m) => m.title)
+      .sort((a, b) => {
+        const am = nameNorm.length >= 4 && normShip(a).includes(nameNorm) ? 1 : 0;
+        const bm = nameNorm.length >= 4 && normShip(b).includes(nameNorm) ? 1 : 0;
+        return bm - am || a.localeCompare(b);
+      });
+    const jobs = [];
+    if (hasFiles) jobs.push(fetchCatFiles(rootTitle, 20));
+    for (const sc of subcats.slice(0, 2)) jobs.push(fetchCatFiles(sc, 20));
+    return (await Promise.all(jobs)).flat();
+  };
+
   let match = 'imo';
-  let pages = !imo ? [] : (await wiki(`${COMMONS}&action=query&generator=categorymembers&gcmtype=file&gcmlimit=20`
-    + `&gcmtitle=${encodeURIComponent(`Category:IMO ${imo}`)}${IMAGE_INFO}`)).query?.pages || [];
-  if (imo && !pages.some(isShipPhoto)) {
-    const sparql = `SELECT ?img WHERE { ?ship wdt:P458 "${imo}"; wdt:P18 ?img } LIMIT 1`;
-    const img = (await wiki(`https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`))
-      .results?.bindings?.[0]?.img?.value;
-    const file = img && decodeURIComponent(img.split('/Special:FilePath/')[1] || '');
-    if (file) pages = (await wiki(`${COMMONS}&action=query&titles=${encodeURIComponent(`File:${file}`)}${IMAGE_INFO}`)).query?.pages || [];
+  let pages = [];
+  let heroTitle = null;
+
+  // 1. Verified IMO lookup: Category:IMO XXXXXXX (files + ship-name subcategories) in parallel with Wikidata P18/P373.
+  if (imo) {
+    const sparql = `SELECT ?img ?cat WHERE { ?ship wdt:P458 "${imo}". OPTIONAL { ?ship wdt:P18 ?img } OPTIONAL { ?ship wdt:P373 ?cat } } LIMIT 1`;
+    const [catPages, wdRow] = await Promise.all([
+      fetchCatTree(`Category:IMO ${imo}`),
+      wiki(`https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`, 4500)
+        .then((d) => d.results?.bindings?.[0] || null)
+        .catch(() => null),
+    ]);
+    pages.push(...catPages);
+    const wdFile = wdRow?.img?.value && decodeURIComponent(wdRow.img.value.split('/Special:FilePath/')[1] || '');
+    if (wdFile) {
+      heroTitle = `File:${wdFile.replace(/_/g, ' ')}`;
+      if (!pages.some((pg) => pg.title === heroTitle)) {
+        const wdPages = await wiki(`${COMMONS}&action=query&titles=${encodeURIComponent(heroTitle)}${IMAGE_INFO}`)
+          .then((d) => d.query?.pages || []).catch(() => []);
+        pages.push(...wdPages);
+      }
+    }
+    if (!pages.some(isShipPhoto) && wdRow?.cat?.value) {
+      pages.push(...await fetchCatFiles(`Category:${wdRow.cat.value}`, 20));
+    }
+    if (!pages.some(isShipPhoto)) {
+      const imoSearch = await wiki(
+        `${COMMONS}&action=query&generator=search&gsrnamespace=6&gsrlimit=12`
+        + `&gsrsearch=${encodeURIComponent(`"IMO ${imo}" filetype:bitmap`)}${IMAGE_INFO}`,
+      ).then((d) => d.query?.pages || []).catch(() => []);
+      pages.push(...imoSearch);
+    }
   }
-  // Most ships have no IMO category: look for photos whose file name carries the ship's name.
-  if (!pages.some(isShipPhoto) && name.length >= 5) {
+
+  // 2. Verified MMSI lookup: helps yachts, tugs, lifeboats and coastal vessels without an IMO number.
+  if (!pages.some(isShipPhoto) && mmsi) {
+    match = 'mmsi';
+    pages = await fetchCatTree(`Category:MMSI ${mmsi}`);
+    if (!pages.some(isShipPhoto)) {
+      pages = await wiki(
+        `${COMMONS}&action=query&generator=search&gsrnamespace=6&gsrlimit=12`
+        + `&gsrsearch=${encodeURIComponent(`"MMSI ${mmsi}" filetype:bitmap`)}${IMAGE_INFO}`,
+      ).then((d) => d.query?.pages || []).catch(() => []);
+    }
+  }
+
+  // 3. Name lookup: exact ship category or Commons filenames carrying the ship's name (accent-aware).
+  if (!pages.some(isShipPhoto) && candidates.length) {
     match = 'name';
-    const found = (await wiki(`${COMMONS}&action=query&generator=search&gsrnamespace=6&gsrlimit=20`
-      + `&gsrsearch=${encodeURIComponent(`intitle:"${name}" filetype:bitmap`)}${IMAGE_INFO}`)).query?.pages || [];
-    const words = new RegExp(`(^|[^A-Z0-9])${name.replace(/[.-]/g, '\\$&').replace(/ /g, '[ _-]+')}([^A-Z0-9]|$)`);
-    pages = found.filter((pg) => words.test(pg.title.toUpperCase()));
+    for (const cand of candidates) {
+      const nCand = normShip(cand);
+      const catHit = await wiki(
+        `${COMMONS}&action=query&list=search&srnamespace=14&srlimit=6&srsearch=${encodeURIComponent(`intitle:"${cand}" ship`)}`,
+      ).then((d) => (d.query?.search || []).find((c) => {
+        const nt = normShip(c.title.replace(/^Category:/i, ''));
+        return nt === nCand || nt.startsWith(`${nCand} SHIP`);
+      })).catch(() => null);
+      if (catHit) {
+        pages = await fetchCatFiles(catHit.title, 20);
+        if (pages.some(isShipPhoto)) break;
+      }
+      const found = await wiki(
+        `${COMMONS}&action=query&generator=search&gsrnamespace=6&gsrlimit=20`
+        + `&gsrsearch=${encodeURIComponent(`intitle:"${cand}" filetype:bitmap`)}${IMAGE_INFO}`,
+      ).then((d) => d.query?.pages || []).catch(() => []);
+      const words = new RegExp(`(^| )${nCand}( |$)`);
+      pages = found.filter((pg) => words.test(normShip(pg.title.replace(/^File:/i, ''))));
+      if (pages.some(isShipPhoto)) break;
+    }
   }
-  const page = pages.filter(isShipPhoto)
-    .sort((a, b) => (a.index ?? 0) - (b.index ?? 0) || a.title.localeCompare(b.title))[0];
-  const info = page?.imageinfo?.[0];
-  const meta = info?.extmetadata || {};
-  const license = meta.LicenseShortName?.value || '';
-  const author = photographer(stripTags(meta.Artist?.value));
-  const body = info ? {
-    photo: info.thumburl || info.url,
-    full: info.url,
+
+  // Deduplicate and rank: prefer current ship name, Wikidata hero photo, high resolution, wide framing.
+  const seen = new Set();
+  const valid = [];
+  for (const pg of pages) {
+    if (!pg?.title || seen.has(pg.title) || !isShipPhoto(pg)) continue;
+    seen.add(pg.title);
+    const info = pg.imageinfo[0];
+    const cats = (pg.categories || []).map((c) => c.title);
+    const ratio = info.width / info.height;
+    let score = 0;
+    if (nameNorm.length >= 4 && (normShip(pg.title).includes(nameNorm) || cats.some((c) => normShip(c).includes(nameNorm)))) score += 20;
+    if (heroTitle && pg.title === heroTitle) score += 12;
+    if (info.width >= 1000) score += 6;
+    if (ratio >= 1.3 && ratio <= 2.1) score += 4;
+    if (/geograph\.org\.uk/i.test(pg.title)) score -= 4;
+    valid.push({ pg, score });
+  }
+  valid.sort((a, b) => b.score - a.score || a.pg.title.localeCompare(b.pg.title));
+
+  const items = valid.slice(0, MAX_PHOTOS).map(({ pg }) => {
+    const info = pg.imageinfo[0];
+    const meta = info.extmetadata || {};
+    const license = meta.LicenseShortName?.value || '';
+    const author = photographer(stripTags(meta.Artist?.value));
+    return {
+      photo: info.thumburl || info.url,
+      full: info.url,
+      credit: FREE.test(license) ? null : [author, license].filter(Boolean).join(', '),
+    };
+  });
+
+  const body = items.length ? {
+    photo: items[0].photo,
+    full: items[0].full,
     match,
-    credit: FREE.test(license) ? null : [author, license].filter(Boolean).join(', '),
-  } : { photo: null };
+    credit: items[0].credit,
+    photos: items,
+  } : { photo: null, photos: [] };
   const out = json(body, 200, { 'Cache-Control': 'public, max-age=604800' });
   ctx.waitUntil(cache.put(cacheKey, out.clone()));
   return out;
@@ -567,7 +700,7 @@ async function photo(url, ctx) {
 function isShipPhoto(page) {
   const info = page.imageinfo?.[0];
   if (!info || !/^image\/(jpeg|webp)$/.test(info.mime || '')) return false;
-  if (info.width < 640 || info.width < info.height * 1.2) return false; // ships are photographed side on
+  if (info.width < 640 || info.width < info.height * 1.15) return false; // ships are photographed side on
   const license = info.extmetadata?.LicenseShortName?.value || '';
   if (!FREE.test(license) && !CREDITED.test(license)) return false;
   const cats = (page.categories || []).map((c) => c.title);

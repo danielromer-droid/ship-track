@@ -1759,7 +1759,7 @@ function renderPanel() {
       <h2 class="title">${esc(e.name || `MMSI ${e.mmsi}`)}</h2>
       <div class="subtitle">${flagImg(f)}<span>${esc(typeLabel(e.type))}${e.regType ? ' <small class="muted">(registry)</small>' : ''}${e.imo ? ` <i>|</i> IMO ${e.imo}` : ''}</span></div>
     </div>
-    <figure class="photo" id="photo" hidden><div class="frame"><img alt=""></div><figcaption></figcaption></figure>
+    <figure class="photo" id="photo" hidden><div class="frame"><img alt=""><button type="button" class="photo-nav prev" aria-label="Previous photo" hidden>&#8249;</button><button type="button" class="photo-nav next" aria-label="Next photo" hidden>&#8250;</button><span class="photo-count" hidden></span></div><figcaption></figcaption></figure>
     <div class="tabs" role="tablist">${TABS.map(([k, label]) =>
       `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === panelTab}">${label}</button>`).join('')}</div>
     <section class="pane" data-pane="voyage" ${panelTab === 'voyage' ? '' : 'hidden'}>
@@ -1835,25 +1835,103 @@ function renderPanel() {
   tickPanel(e);
 }
 
-// A photo of the ship, looked up by IMO number, else by name.
+// Photos of the ship, looked up by IMO number, MMSI, or name (up to 8 gallery shots).
 const photos = new Map();
+const photoIdx = new Map();
+let lightboxEl = null;
+let lightboxState = null;
+
+function ensureLightbox() {
+  if (lightboxEl) return lightboxEl;
+  const el = document.createElement('div');
+  el.className = 'lightbox';
+  el.hidden = true;
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  el.setAttribute('aria-label', 'Ship photo');
+  el.innerHTML = `
+    <div class="lb-stage">
+      <img alt="">
+      <button type="button" class="lb-close" aria-label="Close photo">&times;</button>
+      <button type="button" class="lb-nav prev" aria-label="Previous photo" hidden>&#8249;</button>
+      <button type="button" class="lb-nav next" aria-label="Next photo" hidden>&#8250;</button>
+      <div class="lb-bar"><b class="lb-title"></b><span class="lb-meta"></span></div>
+    </div>`;
+  const close = () => { el.hidden = true; lightboxState = null; };
+  el.addEventListener('click', (ev) => { if (ev.target === el) close(); });
+  el.querySelector('.lb-close').addEventListener('click', close);
+  el.querySelector('.lb-nav.prev').addEventListener('click', (ev) => { ev.stopPropagation(); lightboxState?.step(-1); });
+  el.querySelector('.lb-nav.next').addEventListener('click', (ev) => { ev.stopPropagation(); lightboxState?.step(1); });
+  document.addEventListener('keydown', (ev) => {
+    if (el.hidden || !lightboxState) return;
+    if (ev.key === 'Escape') close();
+    else if (ev.key === 'ArrowLeft') lightboxState.step(-1);
+    else if (ev.key === 'ArrowRight') lightboxState.step(1);
+  });
+  document.body.appendChild(el);
+  lightboxEl = el;
+  return el;
+}
+
+function openLightbox(title, list, index, match, onStep) {
+  const el = ensureLightbox();
+  const img = el.querySelector('img');
+  const prevBtn = el.querySelector('.lb-nav.prev');
+  const nextBtn = el.querySelector('.lb-nav.next');
+  const titleEl = el.querySelector('.lb-title');
+  const metaEl = el.querySelector('.lb-meta');
+  let i = index;
+  const render = () => {
+    const item = list[i];
+    if (!item) return;
+    img.referrerPolicy = 'no-referrer';
+    img.onerror = () => { if (item.photo && img.src !== item.photo) img.src = item.photo; };
+    img.src = item.full || item.photo;
+    img.alt = `Photo of ${title}`;
+    const multi = list.length > 1;
+    prevBtn.hidden = !multi;
+    nextBtn.hidden = !multi;
+    titleEl.textContent = multi ? `${title} (${i + 1} / ${list.length})` : title;
+    const notes = [match === 'name' ? 'Found by name, may show a namesake' : '', item.credit ? `Photo: ${item.credit}` : ''];
+    metaEl.textContent = notes.filter(Boolean).join(' · ');
+  };
+  lightboxState = {
+    step(delta) {
+      if (list.length < 2) return;
+      i = (i + delta + list.length) % list.length;
+      render();
+      onStep?.(i);
+    },
+  };
+  render();
+  el.hidden = false;
+}
+
 function showPhoto(e) {
   const fig = $('#photo');
   if (!fig || state.mode !== 'live') return;
   const name = (e.name || '').trim();
-  if (!e.imo && name.length < 5) return; // its details have not arrived yet
-  const key = `${e.imo || ''}|${name}`;
+  if (!e.imo && name.length < 3) return; // wait for ship details before querying
+  const mmsi = /^\d{9}$/.test(String(e.mmsi || '')) ? String(e.mmsi) : '';
+  const key = `${e.imo || ''}|${mmsi}|${name}`;
   const fresh = !photos.has(key);
   if (fresh) {
     fig.hidden = false;
     fig.classList.remove('none');
     fig.classList.add('loading');
-    const q = new URLSearchParams({ ...(e.imo ? { imo: e.imo } : {}), ...(name ? { name } : {}) });
-    photos.set(key, fetchJson(`/api/photo?${q}`).catch(() => { photos.delete(key); return { photo: null, failed: true }; }));
+    const q = new URLSearchParams({
+      ...(e.imo ? { imo: e.imo } : {}),
+      ...(mmsi ? { mmsi } : {}),
+      ...(name ? { name } : {}),
+    });
+    photos.set(key, fetchJson(`/api/photo?${q}`).catch(() => { photos.delete(key); return { photo: null, photos: [], failed: true }; }));
   }
   photos.get(key).then((p) => {
     if (state.selected !== e.mmsi || !fig.isConnected) return;
+    const frame = fig.querySelector('.frame');
     const img = fig.querySelector('img'), cap = fig.querySelector('figcaption');
+    const prevBtn = fig.querySelector('.photo-nav.prev'), nextBtn = fig.querySelector('.photo-nav.next');
+    const countEl = fig.querySelector('.photo-count');
     const none = () => {
       fig.hidden = true;
       fig.classList.remove('loading');
@@ -1861,18 +1939,60 @@ function showPhoto(e) {
       cap.hidden = true;
       cap.textContent = '';
     };
-    if (!p.photo) { none(); return; }
-    fig.hidden = false;
-    fig.classList.remove('none');
-    fig.classList.add('loading');
-    img.onload = () => { fig.hidden = false; fig.classList.remove('none', 'loading'); };
-    img.onerror = () => { if (p.full && img.src !== p.full) img.src = p.full; else none(); };
-    img.referrerPolicy = 'no-referrer';
-    img.src = p.photo;
-    img.alt = `Photo of ${e.name || 'the ship'}`;
-    const notes = [p.match === 'name' ? 'Found by name, may show a namesake' : '', p.credit ? `Photo: ${p.credit}` : ''];
-    cap.textContent = notes.filter(Boolean).join(' · ');
-    cap.hidden = !cap.textContent;
+    const list = (Array.isArray(p.photos) && p.photos.length
+      ? p.photos
+      : (p.photo ? [{ photo: p.photo, full: p.full, credit: p.credit }] : [])).slice();
+    if (!list.length) { none(); return; }
+
+    let idx = Math.min(photoIdx.get(key) || 0, list.length - 1);
+    const shipTitle = e.name || `MMSI ${e.mmsi}`;
+
+    const showAt = (n) => {
+      if (!list.length) { none(); return; }
+      idx = ((n % list.length) + list.length) % list.length;
+      photoIdx.set(key, idx);
+      const item = list[idx];
+      fig.hidden = false;
+      fig.classList.remove('none');
+      fig.classList.add('loading');
+      img.onload = () => { fig.hidden = false; fig.classList.remove('none', 'loading'); };
+      img.onerror = () => {
+        if (item.full && img.src !== item.full) { img.src = item.full; return; }
+        list.splice(idx, 1);
+        if (!list.length) { none(); return; }
+        showAt(idx);
+      };
+      img.referrerPolicy = 'no-referrer';
+      img.src = item.photo;
+      img.alt = `Photo of ${shipTitle}`;
+      const multi = list.length > 1;
+      prevBtn.hidden = !multi;
+      nextBtn.hidden = !multi;
+      countEl.hidden = !multi;
+      if (multi) {
+        countEl.textContent = `${idx + 1} / ${list.length}`;
+        const preload = new Image();
+        preload.referrerPolicy = 'no-referrer';
+        preload.src = list[(idx + 1) % list.length].photo;
+      }
+      const notes = [p.match === 'name' ? 'Found by name, may show a namesake' : '', item.credit ? `Photo: ${item.credit}` : ''];
+      cap.textContent = notes.filter(Boolean).join(' · ');
+      cap.hidden = !cap.textContent;
+    };
+
+    prevBtn.onclick = (ev) => { ev.stopPropagation(); showAt(idx - 1); };
+    nextBtn.onclick = (ev) => { ev.stopPropagation(); showAt(idx + 1); };
+    img.onclick = () => openLightbox(shipTitle, list, idx, p.match, (nextI) => showAt(nextI));
+    let touchX = null;
+    frame.ontouchstart = (ev) => { touchX = ev.touches[0]?.clientX ?? null; };
+    frame.ontouchend = (ev) => {
+      if (touchX == null || list.length < 2) return;
+      const dx = (ev.changedTouches[0]?.clientX ?? touchX) - touchX;
+      touchX = null;
+      if (Math.abs(dx) > 35) showAt(idx + (dx < 0 ? 1 : -1));
+    };
+
+    showAt(idx);
   });
 }
 
