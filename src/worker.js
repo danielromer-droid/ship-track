@@ -148,21 +148,27 @@ function stream(request, env, ctx) {
     return json({ error: 'connect with a WebSocket', live: true }, 426);
   }
 
-  // Ordered upstream chain: aisstream.io (while key present & active) -> Open Waters v0 (token) or v1 (anonymous).
+  // Ordered upstream chain:
+  // When OPENWATERS_TOKEN is configured, Open Waters /v1/stream goes first (merges aisstream.io + AISHub +
+  // Kystverket + Digitraffic + volunteer receivers with instant snapshots), failing over cleanly to aisstream.io
+  // (e.g. if concurrent stream limits are hit) and then anonymous Open Waters /v1/stream.
   const chain = [];
   if (env.AISSTREAM_URL && key) chain.push({ kind: 'aisstream', url: env.AISSTREAM_URL, key });
   else {
+    if (owToken) chain.push({ kind: 'ow-v1', url: OPENWATERS_V1, key: owToken, maxArea: 380 });
     if (key && env.AIS_PROVIDER !== 'openwaters') chain.push({ kind: 'aisstream', url: UPSTREAM, key });
-    if (owToken) chain.push({ kind: 'ow-v0', url: OPENWATERS_V0, key: owToken, maxArea: 380 });
-    chain.push({ kind: 'ow-v1', url: OPENWATERS_V1, key: owToken, maxArea: owToken ? 380 : 95 });
+    if (!owToken) chain.push({ kind: 'ow-v1', url: OPENWATERS_V1, key: null, maxArea: 95 });
   }
 
   const [client, server] = Object.values(new WebSocketPair());
   server.accept();
   let up = null, activeProvider = null, sub = null, connecting = false, closed = false, chainIdx = 0;
+  let silentTimer = 0;
+  const clearSilent = () => { if (silentTimer) { clearTimeout(silentTimer); silentTimer = 0; } };
   const close = (code, reason) => {
     if (closed) return;
     closed = true;
+    clearSilent();
     try { server.close(code, reason); } catch { /* already closed */ }
     try { up?.close(1000, 'viewer left'); } catch { /* already closed */ }
   };
@@ -189,12 +195,14 @@ function stream(request, env, ctx) {
   async function connect() {
     if (closed || !sub) return;
     connecting = true;
+    clearSilent();
     while (chainIdx < chain.length && !closed) {
       const provider = chain[chainIdx++];
       let ws;
       try {
-        const headers = { Upgrade: 'websocket', 'User-Agent': OPENWATERS_UA };
-        if (provider.kind === 'ow-v1' && provider.key) headers.Authorization = `Bearer ${provider.key}`;
+        const headers = provider.kind === 'aisstream'
+          ? { Upgrade: 'websocket' }
+          : { Upgrade: 'websocket', 'User-Agent': OPENWATERS_UA, ...(provider.key ? { Authorization: `Bearer ${provider.key}` } : {}) };
         const res = await fetch(provider.url, { headers });
         ws = res.webSocket;
         if (!ws) throw new Error(`${provider.kind} answered ${res.status}`);
@@ -213,6 +221,17 @@ function stream(request, env, ctx) {
       let gotData = false;
       ws.send(buildSubscribe(provider, sub));
 
+      // If this upstream stays silently open with zero ship messages and we have a fallback, fail over after 6 s.
+      if (chainIdx < chain.length) {
+        silentTimer = setTimeout(() => {
+          if (up !== ws || closed || gotData) return;
+          up = null;
+          activeProvider = null;
+          try { ws.close(1000, 'silent failover'); } catch {}
+          ctx.waitUntil(connect());
+        }, 6000);
+      }
+
       ws.addEventListener('message', async (ev) => {
         if (up !== ws || closed) return;
         try {
@@ -220,19 +239,20 @@ function stream(request, env, ctx) {
             const text = typeof ev.data === 'string' ? ev.data : ev.data instanceof ArrayBuffer ? new TextDecoder().decode(ev.data) : await ev.data.text();
             const parsed = JSON.parse(text);
             if (parsed.type === 'event') {
-              gotData = true;
+              if (!gotData) { gotData = true; clearSilent(); }
               const wrapped = owEventToAis(parsed);
               if (wrapped) server.send(JSON.stringify(wrapped));
             }
             return;
           }
-          gotData = true;
+          if (!gotData) { gotData = true; clearSilent(); }
           server.send(typeof ev.data === 'string' || ev.data instanceof ArrayBuffer ? ev.data : await ev.data.arrayBuffer());
         } catch { close(1011, 'viewer gone'); }
       });
 
       ws.addEventListener('close', (ev) => {
         if (up !== ws || closed) return;
+        clearSilent();
         up = null;
         activeProvider = null;
         // If primary upstream dropped quickly or without delivering data, fail over transparently to next provider.
@@ -245,6 +265,7 @@ function stream(request, env, ctx) {
       });
       ws.addEventListener('error', () => {
         if (up !== ws || closed) return;
+        clearSilent();
         up = null;
         activeProvider = null;
         if (chainIdx < chain.length) ctx.waitUntil(connect());
