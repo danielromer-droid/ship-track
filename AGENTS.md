@@ -8,7 +8,7 @@ Instructions for any AI coding agent (Claude, Antigravity, Codex, Copilot…) wo
 ## Setup
 - **One Cloudflare Worker** `ship-track`: `src/worker.js` (`/api/stream` live AIS WebSocket, `/api/health`, `/api/search`, `/api/where`, `/api/ship`, `/api/extra`, `/api/photo`, `/api/sailings`, `/api/depth`) + `src/pages.js` (server-rendered SEO pages `/ports`, `/ports/:slug`, `/webcams`) plus the static files in `public/` (`pages.css`, `robots.txt`, `sitemap.xml`, `_headers`, `manifest.webmanifest`, `sw.js`). Config: `wrangler.toml` (`keep_vars = true`).
 - Map: MapLibre (via jsDelivr) with OpenFreeMap tiles. Data files: `public/data/ports.json`, `public/data/sea.json` (`tools/make_sea_data.py`), `public/data/ferries.json` (`tools/make_ferries.py`), `public/data/webcams.json`, and `public/icons/og-card.png` (`tools/make_og.py`).
-- Live data: aisstream.io (free). The key is a secret: `AISSTREAM_API_KEY` (never in the repo).
+- Live data: **Open Waters AIS** (`ais.openwaters.io` — combining AISHub, Kystverket/BarentsWatch, Digitraffic and volunteer receivers; free, optional secret `OPENWATERS_TOKEN`), Finland's **Fintraffic Digitraffic** (CC BY 4.0), and **aisstream.io** (`AISSTREAM_API_KEY` secret; shutting down 31 Dec 2026 with automatic fallback to Open Waters). Never put secrets in the repo.
 - `.github/workflows/`: deploy.yml (optional deploy), smoke.yml, ais-probe.yml, web-probe.yml, ferries.yml.
 
 ## Project rules

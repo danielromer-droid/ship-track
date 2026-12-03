@@ -1,12 +1,14 @@
-// Ship Track: every ship broadcasting AIS in view, live.
-// The Worker relays aisstream.io over a WebSocket for the area on screen; between two reports a
-// moving ship is carried forward along its course, so the map moves smoothly once a second.
-// Without the Worker or its key, the page runs a simulated demo so the interface can be tried.
+// BoatLive: every ship broadcasting AIS in view, live.
+// The Worker combines live AIS streams (aisstream.io and Open Waters AIS) with instant regional
+// snapshots (Open Waters AIS worldwide and Fintraffic in the Baltic); between reports a moving
+// ship is carried forward along its course, so the map moves smoothly once a second.
 
-const EXPIRE_MS = 30 * 60_000; // forget a ship 30 min after its last position
-const STALE_MS = 12 * 60_000; // fade it after 12 min
+const EXPIRE_MOVING_MS = 30 * 60_000; // forget a moving ship 30 min after its last position
+const EXPIRE_STILL_MS = 3 * 3_600_000; // keep moored, anchored or stationary ships for 3 hours
+const STALE_MS = 15 * 60_000; // fade a ship after 15 min without a new report
 const DR_MAX_MS = 10 * 60_000; // carry a moving ship forward for at most 10 min
 const STATIC_KEEP_MS = 7 * 86_400_000; // names, types and sizes are remembered for a week
+const expireMs = (e) => (e.lat != null && (e.sog == null || e.sog < 0.5 || e.nav === 1 || e.nav === 5) ? EXPIRE_STILL_MS : EXPIRE_MOVING_MS);
 const NM = 1852;
 const CATS = {
   cargo: { label: 'Cargo', light: '#2E9E46', dark: '#4CC266' },
@@ -218,7 +220,7 @@ const map = new maplibregl.Map({
   pitchWithRotate: false,
   touchPitch: false,
   attributionControl: { compact: true, customAttribution: [
-    'Ships: <a href="https://aisstream.io">aisstream.io</a>, <a href="https://www.digitraffic.fi/en/">Fintraffic / digitraffic.fi</a> (CC BY 4.0)',
+    'Ships: <a href="https://openwaters.io">Open Waters AIS</a> (<a href="https://opendatacommons.org/licenses/odbl/">ODbL</a>), <a href="https://www.aishub.net">AISHub</a>, <a href="https://www.digitraffic.fi/en/">Fintraffic</a> (CC BY 4.0), <a href="https://www.barentswatch.no">Kystverket / BarentsWatch</a> (NLOD 2.0), <a href="https://aisstream.io">aisstream.io</a>',
     'Weather: <a href="https://open-meteo.com">Open-Meteo</a>, <a href="https://www.rainviewer.com">RainViewer</a>',
   ] },
 });
@@ -830,6 +832,9 @@ function onAis(m) {
   if (type === 'PositionReport') {
     e.cls = 'A';
     if (setPos(e, body.Latitude, body.Longitude, body.Sog, body.Cog, body.TrueHeading, t)) e.nav = body.NavigationalStatus;
+  } else if (type === 'LongRangeAisBroadcastMessage') {
+    e.cls = 'A';
+    if (setPos(e, body.Latitude, body.Longitude, body.Sog, body.Cog, null, t)) e.nav = body.NavigationalStatus;
   } else if (type === 'StandardClassBPositionReport' || type === 'ExtendedClassBPositionReport') {
     e.cls = 'B';
     setPos(e, body.Latitude, body.Longitude, body.Sog, body.Cog, body.TrueHeading, t);
@@ -840,10 +845,11 @@ function onAis(m) {
     if (body.ImoNumber > 999_999 && body.ImoNumber < 10_000_000) e.imo = body.ImoNumber;
     setType(e, body.Type);
     setDim(e, body.Dimension);
-    e.dest = clean(body.Destination);
-    e.draught = body.MaximumStaticDraught > 0 ? body.MaximumStaticDraught : null;
+    const dest = clean(body.Destination);
+    if (dest) e.dest = dest;
+    if (body.MaximumStaticDraught > 0) e.draught = body.MaximumStaticDraught;
     const a = body.Eta || {};
-    e.eta = a.Month >= 1 && a.Month <= 12 && a.Day >= 1 && a.Hour < 24 && a.Minute < 60 ? [a.Month, a.Day, a.Hour, a.Minute] : null;
+    if (a.Month >= 1 && a.Month <= 12 && a.Day >= 1 && a.Hour < 24 && a.Minute < 60) e.eta = [a.Month, a.Day, a.Hour, a.Minute];
     remember(e);
   } else if (type === 'StaticDataReport') {
     const A = body.ReportA || {}, B = body.ReportB || {};
@@ -880,7 +886,7 @@ function draw() {
   const zoomScale = 40_075_016.686 / (512 * 2 ** map.getZoom());
   const mpp = (lat) => zoomScale * Math.cos((lat * Math.PI) / 180); // metres per screen pixel
   for (const e of state.ships.values()) {
-    if (now - Math.max(e.t, e.born) > EXPIRE_MS) { if (e.mmsi !== state.selected) state.ships.delete(e.mmsi); continue; }
+    if (now - (e.t || e.born) > expireMs(e)) { if (e.mmsi !== state.selected) state.ships.delete(e.mmsi); continue; }
     if (e.lat == null) continue; // name or type known, position not yet
     let [lat, lon] = posNow(e, now);
     lon += 360 * Math.round((lngC - lon) / 360); // nearest copy of the world
@@ -915,9 +921,11 @@ function draw() {
     if (panelDirty || frame % 2 === 0) { panelDirty = false; tickPanel(cur); }
   }
   if (frame++ % 2 === 0) refreshChips();
-  if (state.mode === 'live' && ws?.readyState === 1 && !statusEl.classList.contains('demo')) {
+  const extraFresh = Date.now() - lastExtraAt < 120_000;
+  if (state.mode === 'live' && !statusEl.classList.contains('demo') && (ws?.readyState === 1 || extraFresh || (state.ships.size > 0 && !statusEl.classList.contains('error')))) {
+    if (ws?.readyState === 1 || extraFresh) statusEl.classList.remove('error');
     statusEl.textContent = state.ships.size
-      ? `${features.length.toLocaleString()} ships in view · ${state.rate.toLocaleString(undefined, { maximumFractionDigits: state.rate < 10 ? 1 : 0 })} reports/s`
+      ? `${features.length.toLocaleString()} ships in view${ws?.readyState === 1 ? ` · ${state.rate.toLocaleString(undefined, { maximumFractionDigits: state.rate < 10 ? 1 : 0 })} reports/s` : ''}`
       : 'Live · waiting for the first ships…';
   }
 }
@@ -1331,7 +1339,11 @@ function connect() {
   const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/stream`);
   ws = sock;
   sock.binaryType = 'arraybuffer';
-  sock.onopen = () => { retry = 0; state.lastError = null; sentBoxes = ''; sendView(true); setStatus('Live · waiting for the first ships…'); };
+  sock.onopen = () => {
+    retry = 0; state.lastError = null; sentBoxes = ''; sendView(true);
+    if (!state.ships.size) setStatus('Live · waiting for the first ships…');
+    else { statusEl.classList.remove('error', 'demo'); draw(); }
+  };
   sock.onmessage = (ev) => {
     let m;
     try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : decoder.decode(ev.data)); } catch { return; }
@@ -1347,6 +1359,10 @@ function connect() {
     const first = retry === 0 && !keyBad;
     const wait = keyBad ? 60_000 : first ? 500 : Math.min(30_000, 2000 * 2 ** retry);
     retry++;
+    if (Date.now() - lastExtraAt < 120_000 && state.ships.size > 0) {
+      retryTimer = setTimeout(connect, wait);
+      return;
+    }
     // A single drop (the site updating, a network blip) reconnects at once without an alarm.
     if (first) { setStatus('Live · reconnecting…'); retryTimer = setTimeout(connect, wait); return; }
     setStatus(keyBad ? 'aisstream.io rejected the API key · check the Cloudflare secret'
@@ -1370,24 +1386,28 @@ document.addEventListener('visibilitychange', () => {
     hideTimer = setTimeout(() => ws?.close(1000, 'hidden'), 60_000);
   } else {
     connect();
+    pollExtra();
   }
 });
-// Extra open feeds (the Baltic, from Finland's Digitraffic), asked for every 30 s while in view.
-const EXTRA_AREAS = [[57, 15, 67, 34]];
-let extraBusy = false;
+// Instant vessel snapshots worldwide from Open Waters AIS (AISHub + Kystverket + BarentsWatch +
+// volunteers) and Finland's Digitraffic in the Baltic, cached at Cloudflare's edge.
+let extraBusy = false, lastExtraAt = 0;
 async function pollExtra() {
   if (state.mode !== 'live' || document.hidden || extraBusy) return;
   const view = boxesForView();
   if (!view) return;
-  const [[[s, w], [n, e]]] = view.length === 1 ? view : [[[-90, -180], [90, 180]]];
-  if (!EXTRA_AREAS.some(([as, aw, an, ae]) => n >= as && s <= an && e >= aw && w <= ae)) return;
+  const [s, w, n, e] = view.length === 1
+    ? [view[0][0][0], view[0][0][1], view[0][1][0], view[0][1][1]]
+    : [view[0][0][0], view[0][0][1], view[0][1][0], view[1][1][1]];
   extraBusy = true;
   try {
     const { messages = [] } = await fetchJson(`/api/extra?box=${[s, w, n, e].map((v) => v.toFixed(2)).join(',')}`);
-    for (const m of messages) { state.msgs++; onAis(m); }
-  } catch { /* the main feed carries on */ } finally { extraBusy = false; }
+    lastExtraAt = Date.now();
+    for (const m of messages) onAis(m);
+    if (messages.length) draw();
+  } catch { /* the live stream carries on */ } finally { extraBusy = false; }
 }
-setInterval(pollExtra, 30_000);
+setInterval(pollExtra, 45_000);
 
 // Ships whose name and type messages have not been heard (they come every 6 minutes, and patchy reception
 // misses many) are looked up in the ship registry, so they show their name and colour straight away.
@@ -1422,7 +1442,7 @@ async function fillFromRegistry() {
 }
 setInterval(fillFromRegistry, 10_000);
 map.on('moveend', () => { clearTimeout(fillFromRegistry.t); fillFromRegistry.t = setTimeout(fillFromRegistry, 3000); });
-map.on('moveend', () => { clearTimeout(pollExtra.t); pollExtra.t = setTimeout(pollExtra, 1500); });
+map.on('moveend', () => { clearTimeout(pollExtra.t); pollExtra.t = setTimeout(pollExtra, 500); });
 
 let lastMsgs = 0, lastRateAt = Date.now();
 setInterval(() => {
@@ -1437,7 +1457,7 @@ setInterval(() => {
 function saveShips() {
   if (state.mode !== 'live') return;
   const now = Date.now();
-  const rows = [...state.ships.values()].filter((e) => e.lat != null && now - e.t < EXPIRE_MS).sort((a, b) => b.t - a.t).slice(0, 3000)
+  const rows = [...state.ships.values()].filter((e) => e.lat != null && now - e.t < expireMs(e)).sort((a, b) => b.t - a.t).slice(0, 3000)
     .map((e) => [e.mmsi, +e.lat.toFixed(5), +e.lon.toFixed(5), e.sog, e.cog, e.hdg, e.nav, e.t, e.cls]);
   store.set('ships', rows);
   const statics = [...state.statics].filter(([, s]) => now - s[8] < STATIC_KEEP_MS).sort((a, b) => b[1][8] - a[1][8]).slice(0, 8000);
@@ -1447,7 +1467,9 @@ function saveShips() {
 function loadShips() {
   const now = Date.now();
   for (const r of store.get('ships', []) || []) {
-    if (!Array.isArray(r) || now - r[7] > EXPIRE_MS) continue;
+    if (!Array.isArray(r)) continue;
+    const exp = r[3] == null || r[3] < 0.5 || r[6] === 1 || r[6] === 5 ? EXPIRE_STILL_MS : EXPIRE_MOVING_MS;
+    if (now - r[7] > exp) continue;
     const e = entry(r[0]);
     [, e.lat, e.lon, e.sog, e.cog, e.hdg, e.nav, e.t, e.cls] = r;
     e.trail = [[e.lat, e.lon, e.t]];
@@ -1632,8 +1654,8 @@ function renderPanel() {
       </button>
       <button type="button" class="btn more" id="more">${expanded ? 'Less' : 'More'}</button>
     </div>
-    <p class="note">${state.mode === 'demo' ? 'Simulated ship: real ships appear once the app runs on Cloudflare with an aisstream.io key.'
-      : 'AIS data from <a href="https://aisstream.io">aisstream.io</a> and, in the Baltic, Fintraffic / digitraffic.fi (CC BY 4.0). Ferry timetables from Brittany Ferries, DFDS and Corsica Linea via transport.data.gouv.fr (Licence Ouverte 2.0). Ships do not broadcast where a voyage began unless the crew types it; the solid line is where the ship went since you opened the map, the dashed line an estimated sea route to its destination.'}</p>`;
+    <p class="note">${state.mode === 'demo' ? 'Simulated ship: real ships appear when running on Cloudflare.'
+      : 'AIS data from <a href="https://openwaters.io">Open Waters AIS</a> (<a href="https://opendatacommons.org/licenses/odbl/">ODbL</a>, including <a href="https://www.aishub.net">AISHub</a>, <a href="https://www.barentswatch.no">Kystverket / BarentsWatch</a> NLOD 2.0, <a href="https://www.digitraffic.fi/en/">Fintraffic</a> CC BY 4.0 and volunteer receivers) and <a href="https://aisstream.io">aisstream.io</a>. Ferry timetables from Brittany Ferries, DFDS and Corsica Linea via transport.data.gouv.fr (Licence Ouverte 2.0). Ships do not broadcast where a voyage began unless the crew types it; the solid line is where the ship went since you opened the map, the dashed line an estimated sea route to its destination.'}</p>`;
 
   $('#close').onclick = deselect;
   $('#dest-box').onclick = showRoute;
@@ -2394,7 +2416,8 @@ if (location.protocol === 'http:' || location.protocol === 'https:') {
   state.mode = 'live';
   loadShips();
   connect();
-  map.once('load', () => { sendView(false); pollExtra(); });
+  pollExtra();
+  map.once('load', () => { sendView(false); pollExtra(); draw(); });
 }
 (async () => {
   let health = null;

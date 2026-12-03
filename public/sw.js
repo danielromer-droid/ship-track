@@ -1,6 +1,6 @@
 // Makes BoatLive installable and loads repeat visits instantly with stale-while-revalidate.
 // Live ship data (/api/*) always comes from the network.
-const CACHE = 'boatlive-v36';
+const CACHE = 'boatlive-v37';
 const SHELL = ['/', '/style.css', '/app.js', '/icons/icon.svg', '/icons/icon-180.png', '/icons/icon-192.png', '/icons/icon-512.png', '/manifest.webmanifest'];
 const MAPLIBRE_CDN = 'https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/';
 

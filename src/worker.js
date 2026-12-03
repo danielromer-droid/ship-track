@@ -1,14 +1,14 @@
-// Ship Track Worker: serves the map page (./public) and the /api/* endpoints.
+// BoatLive Worker: serves the map page (./public), SEO pages (/ports, /webcams) and /api/* endpoints.
 //
 // GET /api/stream            WebSocket. The page sends {"boxes": [[[s, w], [n, e]], ...]} whenever the view
-//                            changes; the Worker adds the aisstream.io key, subscribes for that area and relays
-//                            every AIS message back untouched, so it spends almost no CPU per message.
-// GET /api/health            { ok, live }: live is false until the AISSTREAM_API_KEY secret is set.
-// GET /api/health?check=1    also opens a test connection to aisstream.io and says what happened.
+//                            changes; the Worker subscribes upstream (aisstream.io while active, with automatic
+//                            fallback to Open Waters AIS /v0/stream or /v1/stream) and relays AIS messages back.
+// GET /api/health            { ok, live, providers }.
+// GET /api/health?check=1    also probes upstream AIS connectivity and ship registry status.
 // GET /api/search?q=genoa    ports and places matching a name (Photon / OpenStreetMap), to fly the map there.
 // GET /api/where             the visitor's country, to open the map there.
-// GET /api/extra?box=s,w,n,e ships from extra open feeds (Finland's Digitraffic, Baltic Sea) in that area,
-//                            as aisstream.io-shaped messages so the page handles them the same way.
+// GET /api/extra?box=s,w,n,e instant vessel snapshots from Open Waters AIS (AISHub + Kystverket + BarentsWatch +
+//                            volunteers) and Finland's Digitraffic (Baltic Sea), cached at Cloudflare's edge.
 // GET /api/photo?imo=9811000&name=EVER%20GIVEN   a photo of the ship, with the photographer's credit when needed.
 // GET /api/ship?imo=9811000  { mmsi, name, ships } of a ship known by its IMO number, to look for it worldwide.
 // GET /api/ship?mmsi=235009590,209479000   { ships: [{ mmsi, name, imo, flag, callsign, kind, lengthM }] }, up to 40,
@@ -21,7 +21,18 @@
 import { renderPortsIndex, renderPortPage, renderWebcamsPage } from './pages.js';
 
 const UPSTREAM = 'https://stream.aisstream.io/v0/stream';
-const AIS_TYPES = ['PositionReport', 'StandardClassBPositionReport', 'ExtendedClassBPositionReport', 'ShipStaticData', 'StaticDataReport'];
+const OPENWATERS_V0 = 'https://ais.openwaters.io/v0/stream';
+const OPENWATERS_V1 = 'https://ais.openwaters.io/v1/stream';
+const OPENWATERS_VESSELS = 'https://ais.openwaters.io/v1/vessels';
+const OPENWATERS_UA = 'BoatLive/1.0 (https://boatlive.uk)';
+const AIS_TYPES = [
+  'PositionReport',
+  'StandardClassBPositionReport',
+  'ExtendedClassBPositionReport',
+  'LongRangeAisBroadcastMessage',
+  'ShipStaticData',
+  'StaticDataReport',
+];
 
 function withRobotsPolicy(url, res) {
   if (!url.hostname.endsWith('.workers.dev')) return res;
@@ -39,7 +50,7 @@ export default {
       if (url.pathname === '/api/search') return await search(url, ctx);
       if (url.pathname === '/api/where') return where(request);
       if (url.pathname === '/api/ship') return shipLookup(url, env);
-      if (url.pathname === '/api/extra') return await extra(url, ctx);
+      if (url.pathname === '/api/extra') return await extra(url, env, ctx);
       if (url.pathname === '/api/photo') return await photo(url, ctx);
       if (url.pathname === '/api/sailings') return await sailings(env);
       if (url.pathname === '/api/depth') return await depth(url);
@@ -71,19 +82,84 @@ export default {
 };
 
 const keyOf = (env) => (env.AISSTREAM_API_KEY || '').trim();
+const owTokenOf = (env) => String(env.OPENWATERS_TOKEN || env.OPENWATERS_API_KEY || '').trim() || null;
 
-// ---------- live AIS relay ----------
+// Clamp a bounding box [s, w, n, e] around its centre so its area stays within Open Waters tier caps.
+function clampBoxArea([s, w, n, e], maxArea, step = 0) {
+  let s0 = clamp(s, -89.5, 89.5), n0 = clamp(n, -89.5, 89.5);
+  if (s0 > n0) [s0, n0] = [n0, s0];
+  let w0 = clamp(w, -180, 180), e0 = clamp(e, -180, 180);
+  if (w0 > e0) {
+    // Antimeridian crossing: focus on the half containing the wider span.
+    if (180 - w0 >= e0 + 180) e0 = 180;
+    else w0 = -180;
+  }
+  const latSpan = Math.max(0.1, n0 - s0), lonSpan = Math.max(0.1, e0 - w0);
+  const cLat = (s0 + n0) / 2, cLon = (w0 + e0) / 2;
+  let lh = latSpan / 2, wh = lonSpan / 2;
+  if (latSpan * lonSpan > maxArea) {
+    const scale = Math.sqrt(maxArea / (latSpan * lonSpan));
+    lh *= scale;
+    wh *= scale;
+  }
+  let s1 = clamp(cLat - lh, -89.5, 89.5), n1 = clamp(cLat + lh, -89.5, 89.5);
+  let w1 = clamp(cLon - wh, -180, 180), e1 = clamp(cLon + wh, -180, 180);
+  if (step > 0) {
+    s1 = Math.max(-89.5, Math.floor(s1 / step) * step);
+    n1 = Math.min(89.5, Math.ceil(n1 / step) * step);
+    w1 = Math.max(-180, Math.floor(w1 / step) * step);
+    e1 = Math.min(180, Math.ceil(e1 / step) * step);
+    while ((n1 - s1) * (e1 - w1) > maxArea && (n1 - s1 > step || e1 - w1 > step)) {
+      if (e1 - w1 >= n1 - s1 && e1 - w1 > step) { w1 += step / 2; e1 -= step / 2; }
+      else if (n1 - s1 > step) { s1 += step / 2; n1 -= step / 2; }
+      else break;
+    }
+  }
+  return [s1, w1, n1, e1].map((v) => Math.round(v * 100) / 100);
+}
+
+// Convert Open Waters /v1/stream event frame to the aisstream.io message shape our frontend parses.
+function owEventToAis(ev) {
+  if (!ev || ev.type !== 'event' || !ev.mmsi || !ev.msg_type || !ev.message) return null;
+  const msg = { ...ev.message };
+  if (msg.Latitude == null && Number.isFinite(ev.lat)) msg.Latitude = ev.lat;
+  if (msg.Longitude == null && Number.isFinite(ev.lon)) msg.Longitude = ev.lon;
+  const iso = typeof ev.time === 'string' ? ev.time : new Date().toISOString();
+  const timeUtc = `${iso.slice(0, 19).replace('T', ' ')} +0000 UTC`;
+  return {
+    MessageType: ev.msg_type,
+    MetaData: {
+      MMSI: Number(ev.mmsi),
+      ShipName: String(msg.Name || ev.name || ''),
+      latitude: ev.lat ?? msg.Latitude ?? null,
+      longitude: ev.lon ?? msg.Longitude ?? null,
+      time_utc: timeUtc,
+    },
+    Message: { [ev.msg_type]: msg },
+  };
+}
+
+// ---------- live AIS relay (aisstream.io + automatic Open Waters AIS fallback) ----------
 
 function stream(request, env, ctx) {
   const key = keyOf(env);
+  const owToken = owTokenOf(env);
   if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') {
-    return json({ error: 'connect with a WebSocket', live: Boolean(key) }, 426);
+    return json({ error: 'connect with a WebSocket', live: true }, 426);
   }
-  if (!key) return json({ error: 'AISSTREAM_API_KEY is not set' }, 503);
+
+  // Ordered upstream chain: aisstream.io (while key present & active) -> Open Waters v0 (token) or v1 (anonymous).
+  const chain = [];
+  if (env.AISSTREAM_URL && key) chain.push({ kind: 'aisstream', url: env.AISSTREAM_URL, key });
+  else {
+    if (key && env.AIS_PROVIDER !== 'openwaters') chain.push({ kind: 'aisstream', url: UPSTREAM, key });
+    if (owToken) chain.push({ kind: 'ow-v0', url: OPENWATERS_V0, key: owToken, maxArea: 380 });
+    chain.push({ kind: 'ow-v1', url: OPENWATERS_V1, key: owToken, maxArea: owToken ? 380 : 95 });
+  }
 
   const [client, server] = Object.values(new WebSocketPair());
   server.accept();
-  let up = null, pending = null, connecting = false, closed = false;
+  let up = null, activeProvider = null, sub = null, connecting = false, closed = false, chainIdx = 0;
   const close = (code, reason) => {
     if (closed) return;
     closed = true;
@@ -92,42 +168,102 @@ function stream(request, env, ctx) {
   };
   const tell = (msg) => { try { server.send(JSON.stringify(msg)); } catch { /* viewer gone */ } };
 
-  async function connect() {
-    connecting = true;
-    let ws;
-    try {
-      // aisstream.io wants the subscription within 3 s of connecting, so connect only once one is ready.
-      const res = await fetch(env.AISSTREAM_URL || UPSTREAM, { headers: { Upgrade: 'websocket' } });
-      ws = res.webSocket;
-      if (!ws) throw new Error(`upstream answered ${res.status}`);
-    } catch (err) {
-      tell({ error: `AIS feed unreachable: ${err.message}` });
-      return close(1011, 'upstream unreachable');
+  function buildSubscribe(provider, s) {
+    if (provider.kind === 'ow-v1') {
+      if (s.mmsi.length) return JSON.stringify({ type: 'subscribe', mmsi: s.mmsi.map(Number).slice(0, provider.key ? 50 : 10), snapshot: true });
+      const b0 = s.boxes[0];
+      const clamped = clampBoxArea([b0[0][0], b0[0][1], b0[1][0], b0[1][1]], provider.maxArea);
+      return JSON.stringify({ type: 'subscribe', bbox: [clamped], snapshot: true });
     }
-    if (closed) return;
-    ws.accept();
-    up = ws;
-    ws.binaryType = 'arraybuffer'; // newer runtimes hand binary frames over as Blobs, which send() would stringify
-    ws.send(pending);
-    ws.addEventListener('message', async (ev) => {
-      try { server.send(typeof ev.data === 'string' || ev.data instanceof ArrayBuffer ? ev.data : await ev.data.arrayBuffer()); } catch { close(1011, 'viewer gone'); }
+    const boxes = provider.kind === 'ow-v0' && !s.mmsi.length
+      ? [(() => { const c = clampBoxArea([s.boxes[0][0][0], s.boxes[0][0][1], s.boxes[0][1][0], s.boxes[0][1][1]], provider.maxArea); return [[c[0], c[1]], [c[2], c[3]]]; })()]
+      : s.boxes;
+    return JSON.stringify({
+      APIKey: provider.key,
+      BoundingBoxes: boxes,
+      FilterMessageTypes: AIS_TYPES,
+      ...(s.mmsi.length ? { FiltersShipMMSI: s.mmsi } : {}),
     });
-    ws.addEventListener('close', (ev) => {
-      tell({ error: `aisstream.io closed the feed (${ev.code}${ev.reason ? ` ${ev.reason}` : ''})` });
-      close(1011, 'upstream closed');
-    });
-    ws.addEventListener('error', () => close(1011, 'upstream error'));
+  }
+
+  async function connect() {
+    if (closed || !sub) return;
+    connecting = true;
+    while (chainIdx < chain.length && !closed) {
+      const provider = chain[chainIdx++];
+      let ws;
+      try {
+        const headers = { Upgrade: 'websocket', 'User-Agent': OPENWATERS_UA };
+        if (provider.kind === 'ow-v1' && provider.key) headers.Authorization = `Bearer ${provider.key}`;
+        const res = await fetch(provider.url, { headers });
+        ws = res.webSocket;
+        if (!ws) throw new Error(`${provider.kind} answered ${res.status}`);
+      } catch (err) {
+        if (chainIdx < chain.length) continue;
+        tell({ error: `AIS feed unreachable: ${err.message}` });
+        return close(1011, 'upstream unreachable');
+      }
+      if (closed) { try { ws.close(1000, 'viewer left'); } catch {} return; }
+      ws.accept();
+      up = ws;
+      activeProvider = provider;
+      connecting = false;
+      ws.binaryType = 'arraybuffer';
+      const openedAt = Date.now();
+      let gotData = false;
+      ws.send(buildSubscribe(provider, sub));
+
+      ws.addEventListener('message', async (ev) => {
+        if (up !== ws || closed) return;
+        try {
+          if (provider.kind === 'ow-v1') {
+            const text = typeof ev.data === 'string' ? ev.data : ev.data instanceof ArrayBuffer ? new TextDecoder().decode(ev.data) : await ev.data.text();
+            const parsed = JSON.parse(text);
+            if (parsed.type === 'event') {
+              gotData = true;
+              const wrapped = owEventToAis(parsed);
+              if (wrapped) server.send(JSON.stringify(wrapped));
+            }
+            return;
+          }
+          gotData = true;
+          server.send(typeof ev.data === 'string' || ev.data instanceof ArrayBuffer ? ev.data : await ev.data.arrayBuffer());
+        } catch { close(1011, 'viewer gone'); }
+      });
+
+      ws.addEventListener('close', (ev) => {
+        if (up !== ws || closed) return;
+        up = null;
+        activeProvider = null;
+        // If primary upstream dropped quickly or without delivering data, fail over transparently to next provider.
+        if (chainIdx < chain.length && (!gotData || Date.now() - openedAt < 15_000)) {
+          ctx.waitUntil(connect());
+          return;
+        }
+        tell({ error: `AIS feed closed (${ev.code}${ev.reason ? ` ${ev.reason}` : ''})` });
+        close(1011, 'upstream closed');
+      });
+      ws.addEventListener('error', () => {
+        if (up !== ws || closed) return;
+        up = null;
+        activeProvider = null;
+        if (chainIdx < chain.length) ctx.waitUntil(connect());
+        else close(1011, 'upstream error');
+      });
+      return;
+    }
+    connecting = false;
   }
 
   server.addEventListener('message', (ev) => {
     let m;
-    try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)); } catch { return; } // the page sends text
+    try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)); } catch { return; }
     const boxes = cleanBoxes(m?.boxes);
     if (!boxes) return;
     const mmsi = Array.isArray(m.mmsi) ? m.mmsi.map(String).filter((v) => /^\d{9}$/.test(v)).slice(0, 50) : [];
-    pending = JSON.stringify({ APIKey: key, BoundingBoxes: boxes, FilterMessageTypes: AIS_TYPES, ...(mmsi.length ? { FiltersShipMMSI: mmsi } : {}) });
-    if (up) {
-      try { up.send(pending); } catch { close(1011, 'upstream gone'); }
+    sub = { boxes, mmsi };
+    if (up && activeProvider) {
+      try { up.send(buildSubscribe(activeProvider, sub)); } catch { close(1011, 'upstream gone'); }
     } else if (!connecting) {
       ctx.waitUntil(connect());
     }
@@ -263,10 +399,21 @@ async function shipByImo(url) {
 
 async function health(url, env) {
   const key = keyOf(env);
-  const out = { ok: true, live: Boolean(key) };
-  if (!key || !url.searchParams.has('check')) return json(out, 200, { 'Cache-Control': 'no-store' });
-  out.keyLength = key.length;
-  out.check = await probe(env.AISSTREAM_URL || UPSTREAM, key);
+  const owToken = owTokenOf(env);
+  const out = { ok: true, live: true, providers: { aisstream: Boolean(key), openwaters: owToken ? 'token' : 'anonymous' } };
+  if (!url.searchParams.has('check')) return json(out, 200, { 'Cache-Control': 'no-store' });
+  if (key) {
+    out.keyLength = key.length;
+    out.check = await probe(env.AISSTREAM_URL || UPSTREAM, key);
+  }
+  try {
+    const headers = { 'User-Agent': OPENWATERS_UA, ...(owToken ? { Authorization: `Bearer ${owToken}` } : {}) };
+    const owRes = await fetch(`${OPENWATERS_VESSELS}?bbox=50.6,1.0,51.3,2.3&kind=vessel&max_age=30m`, { headers });
+    const owData = owRes.ok ? await owRes.json() : null;
+    out.openwaters = { status: owRes.status, sampleVessels: owData?.features?.length ?? 0 };
+  } catch (err) {
+    out.openwaters = { error: err.message };
+  }
   // Ship registry: which secret names look like it (names only, never values) and whether it answers.
   out.gfw = { names: Object.keys(env).filter((k) => /gfw/i.test(k)), set: Boolean(gfwToken(env)) };
   if (out.gfw.set) {
@@ -603,24 +750,124 @@ async function depth(url) {
   return out;
 }
 
-async function extra(url, ctx) {
-  const box = (url.searchParams.get('box') || '').split(',').map(Number);
-  if (box.length !== 4 || box.some((v) => !Number.isFinite(v))) return json({ error: 'box must be s,w,n,e' }, 400);
+function parseOwEta(eta) {
+  const m = typeof eta === 'string' && eta.match(/^(\d{2})-(\d{2})\s+(\d{2}):(\d{2})$/);
+  return m ? { Month: +m[1], Day: +m[2], Hour: +m[3], Minute: +m[4] } : null;
+}
+
+const EXTRA_MAX_VESSELS = 1500;
+
+async function openWatersExtra(box, env, ctx, inside) {
+  const owToken = owTokenOf(env);
+  const maxArea = owToken ? 36 : 25;
+  const span = Math.max(Math.abs(box[2] - box[0]), Math.abs(box[3] - box[1]));
+  const step = span > 4 ? 1 : 0.5;
+  const qBox = clampBoxArea(box, maxArea, step);
+  const maxAge = span > 10 ? '30m' : '3h';
+  const qUrl = `${OPENWATERS_VESSELS}?bbox=${qBox.join(',')}&kind=vessel&max_age=${maxAge}`;
+  const cache = caches.default;
+  const cacheKey = new Request(`https://cache.ship-track/ow/v2?b=${qBox.join(',')}&a=${maxAge}&t=${owToken ? 1 : 0}`);
+  let data = null;
+  const hit = await cache.match(cacheKey);
+  if (hit) {
+    data = await hit.json();
+  } else {
+    const headers = { 'User-Agent': OPENWATERS_UA, 'Accept-Encoding': 'gzip', ...(owToken ? { Authorization: `Bearer ${owToken}` } : {}) };
+    const res = await fetch(qUrl, { headers, signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error(`Open Waters answered ${res.status}`);
+    const text = await res.text();
+    const put = cache.put(cacheKey, new Response(text, { headers: { 'Cache-Control': 'public, max-age=30' } }));
+    if (ctx?.waitUntil) ctx.waitUntil(put); else await put;
+    data = JSON.parse(text);
+  }
+  const now = Date.now();
+  const kept = [];
+  for (const f of data?.features || []) {
+    const p = f.properties || {};
+    const [lon, lat] = f.geometry?.coordinates || [];
+    if (!p.mmsi || !Number.isFinite(lat) || !Number.isFinite(lon) || !inside(lat, lon)) continue;
+    const seenMs = typeof p.seen === 'string' ? Date.parse(p.seen) : now;
+    const moving = p.sog >= 0.5 && p.nav_status !== 1 && p.nav_status !== 5;
+    if (moving && Number.isFinite(seenMs) && now - seenMs > 30 * 60_000) continue;
+    kept.push([Number.isFinite(seenMs) ? seenMs : now, f]);
+  }
+  if (kept.length > EXTRA_MAX_VESSELS) {
+    kept.sort((a, b) => b[0] - a[0]);
+    kept.length = EXTRA_MAX_VESSELS;
+  }
+  const messages = [];
+  for (const [, f] of kept) {
+    const p = f.properties || {};
+    const [lon, lat] = f.geometry.coordinates;
+    const iso = typeof p.seen === 'string' ? p.seen : new Date().toISOString();
+    const timeUtc = `${iso.slice(0, 19).replace('T', ' ')} +0000 UTC`;
+    const MetaData = { MMSI: Number(p.mmsi), ShipName: p.name || '', latitude: lat, longitude: lon, time_utc: timeUtc };
+    const isB = p.class === 'B';
+    const posType = isB ? 'StandardClassBPositionReport' : 'PositionReport';
+    messages.push({
+      MessageType: posType,
+      MetaData,
+      Message: {
+        [posType]: {
+          Latitude: lat,
+          Longitude: lon,
+          Sog: p.sog ?? null,
+          Cog: p.cog ?? null,
+          TrueHeading: p.heading ?? null,
+          ...(isB ? {} : { NavigationalStatus: p.nav_status ?? null }),
+        },
+      },
+    });
+    if (p.name || p.type || p.imo || p.callsign || p.destination || p.draught || p.to_bow || p.length) {
+      const dim = (p.to_bow || p.to_stern || p.to_port || p.to_starboard)
+        ? { A: p.to_bow || 0, B: p.to_stern || 0, C: p.to_port || 0, D: p.to_starboard || 0 }
+        : (p.length && p.beam) ? { A: Math.round(p.length * 0.7), B: Math.round(p.length * 0.3), C: Math.round(p.beam / 2), D: Math.round(p.beam / 2) } : null;
+      messages.push({
+        MessageType: 'ShipStaticData',
+        MetaData,
+        Message: {
+          ShipStaticData: {
+            Name: p.name || '',
+            CallSign: p.callsign || '',
+            ImoNumber: p.imo || 0,
+            Type: p.type || 0,
+            Destination: p.destination || '',
+            ...(dim ? { Dimension: dim } : {}),
+            MaximumStaticDraught: p.draught || 0,
+            ...(parseOwEta(p.eta) ? { Eta: parseOwEta(p.eta) } : {}),
+          },
+        },
+      });
+    }
+  }
+  return messages;
+}
+
+async function digitrafficExtra(box, ctx, inside) {
   const [s, w, n, e] = box;
   const [as, aw, an, ae] = DIGITRAFFIC_AREA;
-  if (n < as || s > an || (w <= e && (e < aw || w > ae))) return json({ messages: [] }, 200, { 'Cache-Control': 'public, max-age=20' });
-  const inside = (lat, lon) => lat >= s && lat <= n && (w <= e ? lon >= w && lon <= e : lon >= w || lon <= e);
+  if (n < as || s > an || (w <= e && (e < aw || w > ae))) return [];
   const [locations, vessels] = await Promise.all([
     cachedJson(ctx, `${DIGITRAFFIC}/locations`, 20),
     cachedJson(ctx, `${DIGITRAFFIC}/vessels`, 600),
   ]);
   const details = new Map((Array.isArray(vessels) ? vessels : []).map((v) => [v.mmsi, v]));
   const utc = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
-  const messages = [];
+  const kept = [];
   for (const f of locations.features || []) {
     const p = f.properties || {};
     const [lon, lat] = f.geometry?.coordinates || [];
     if (!p.mmsi || !inside(lat, lon) || !p.timestampExternal) continue;
+    kept.push(f);
+  }
+  if (kept.length > EXTRA_MAX_VESSELS) {
+    kept.sort((a, b) => (b.properties.timestampExternal || 0) - (a.properties.timestampExternal || 0));
+    kept.length = EXTRA_MAX_VESSELS;
+  }
+  const messages = [];
+  for (const f of kept) {
+    const p = f.properties;
+    const [lon, lat] = f.geometry.coordinates;
     const v = details.get(p.mmsi);
     const MetaData = { MMSI: p.mmsi, ShipName: v?.name || '', latitude: lat, longitude: lon, time_utc: utc(p.timestampExternal) };
     messages.push({ MessageType: 'PositionReport', MetaData, Message: { PositionReport: {
@@ -634,7 +881,23 @@ async function extra(url, ctx) {
         Eta: { Month: (eta >> 16) & 15, Day: (eta >> 11) & 31, Hour: (eta >> 6) & 31, Minute: eta & 63 } } } });
     }
   }
-  return json({ messages, source: 'Digitraffic' }, 200, { 'Cache-Control': 'public, max-age=20' });
+  return messages;
+}
+
+async function extra(url, env, ctx) {
+  const box = (url.searchParams.get('box') || '').split(',').map(Number);
+  if (box.length !== 4 || box.some((v) => !Number.isFinite(v))) return json({ error: 'box must be s,w,n,e' }, 400);
+  const [s, w, n, e] = box;
+  const inside = (lat, lon) => lat >= s && lat <= n && (w <= e ? lon >= w && lon <= e : lon >= w || lon <= e);
+  const [ow, dt] = await Promise.allSettled([
+    openWatersExtra(box, env, ctx, inside),
+    digitrafficExtra(box, ctx, inside),
+  ]);
+  const messages = [];
+  const sources = [];
+  if (ow.status === 'fulfilled' && ow.value.length) { messages.push(...ow.value); sources.push('Open Waters AIS'); }
+  if (dt.status === 'fulfilled' && dt.value.length) { messages.push(...dt.value); sources.push('Digitraffic'); }
+  return json({ messages, source: sources.join(', ') || 'none' }, 200, { 'Cache-Control': 'public, max-age=20' });
 }
 
 function where(request) {

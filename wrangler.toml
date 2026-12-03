@@ -10,5 +10,6 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = ["/api/*", "/", "/ports", "/ports/*", "/webcams", "/webcams/"]
 
-# The aisstream.io key is a secret, not a variable: `npx wrangler secret put AISSTREAM_API_KEY`
-# (or Settings → Variables and Secrets in the dashboard).
+# Secrets (never in repo):
+#   AISSTREAM_API_KEY  (optional; aisstream.io shuts down 31 Dec 2026)
+#   OPENWATERS_TOKEN   (optional free personal/feeder token from openwaters.io/ais/ for larger areas & higher limits)
