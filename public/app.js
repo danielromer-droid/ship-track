@@ -225,6 +225,8 @@ const map = new maplibregl.Map({
   ] },
 });
 mapStyle = isDark() ? STYLES.dark : STYLES.light;
+// Start the compact attribution control collapsed (clicking ⓘ opens full credits) so it never crowds the status pill.
+document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
 // Bottom-right controls stack upwards in the order added: locate me, full screen, zoom, then Layers.
 map.touchZoomRotate.disableRotation();
 map.keyboard.disableRotation();
@@ -1136,11 +1138,20 @@ async function lookUpPort(text, at) {
   return p && km(at[0], at[1], p.lat, p.lon) < 8000 ? { name: p.name, cc: p.cc, lat: p.lat, lon: p.lon } : null;
 }
 
-// Ferries often type both ends of their run: "GBDVR <> FRDKK". Which one is next depends on where the ship heads.
+// Ferries often type both ends of their run: "GBDVR <> FRDKK", "CALAIS DOVER CALAIS" or "DOVER/CALAIS".
+// Which one is next depends on where the ship heads.
 const ROUND_TRIP = /<\s*[-=]*\s*>/;
 function roundTrip(dest) {
-  const ends = String(dest || '').split(ROUND_TRIP).map((t) => t.trim()).filter((t) => norm(t));
-  return ends.length === 2 ? ends : null;
+  const raw = String(dest || '').trim();
+  const ends = raw.split(ROUND_TRIP).map((t) => t.trim()).filter((t) => norm(t));
+  if (ends.length === 2) return ends;
+  const words = raw.split(/[\s/-]+/).map((t) => norm(t)).filter(Boolean);
+  if (words.length === 3 && words[0] === words[2] && words[0] !== words[1] && words[0].length >= 3 && words[1].length >= 3) {
+    return [words[0], words[1]];
+  }
+  const slash = raw.split(/\s*(?:\/|\s-\s)\s*/).map((t) => t.trim()).filter((t) => norm(t).length >= 3);
+  if (slash.length === 2 && norm(slash[0]) !== norm(slash[1])) return slash;
+  return null;
 }
 
 // Some crews also type where they came from: "FR LEH>DEHAM" or "GBHRW-NLRTM".
@@ -1622,7 +1633,7 @@ function renderPanel() {
     </button>
     <div>
       <h2 class="title">${esc(e.name || `MMSI ${e.mmsi}`)}</h2>
-      <div class="subtitle">${flagImg(f)}<span>${esc(typeLabel(e.type))}${e.regType ? ' <small class="muted">(registry)</small>' : ''}${e.imo ? ` <i>|</i> IMO ${e.imo}` : ''}</span><span class="badges" id="badges"></span></div>
+      <div class="subtitle">${flagImg(f)}<span>${esc(typeLabel(e.type))}${e.regType ? ' <small class="muted">(registry)</small>' : ''}${e.imo ? ` <i>|</i> IMO ${e.imo}` : ''}</span></div>
     </div>
     <figure class="photo" id="photo" hidden><div class="frame"><img alt=""></div><figcaption></figcaption></figure>
     <div class="tabs" role="tablist">${TABS.map(([k, label]) =>
@@ -1647,7 +1658,7 @@ function renderPanel() {
     </section>
     <section class="pane details" data-pane="position" ${panelTab === 'position' ? '' : 'hidden'}><dl id="pos-facts"></dl></section>
     <section class="pane details" data-pane="ship" ${panelTab === 'ship' ? '' : 'hidden'}><dl id="facts"></dl></section>
-    <div class="updated">${icon('clock')}<span>Last update <b id="updated"></b></span></div>
+    <div class="updated"><span class="badges" id="badges"></span><span class="upd-time">${icon('clock')}<span>Last update <b id="updated"></b></span></span></div>
     <div class="actions">
       <button type="button" class="btn primary" id="follow">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
@@ -1660,7 +1671,7 @@ function renderPanel() {
       <button type="button" class="btn more" id="more">${expanded ? 'Less' : 'More'}</button>
     </div>
     <p class="note">${state.mode === 'demo' ? 'Simulated ship: real ships appear when running on Cloudflare.'
-      : 'AIS data from <a href="https://openwaters.io">Open Waters AIS</a> (<a href="https://opendatacommons.org/licenses/odbl/">ODbL</a>, including <a href="https://www.aishub.net">AISHub</a>, <a href="https://www.barentswatch.no">Kystverket / BarentsWatch</a> NLOD 2.0, <a href="https://www.digitraffic.fi/en/">Fintraffic</a> CC BY 4.0 and volunteer receivers) and <a href="https://aisstream.io">aisstream.io</a>. Ferry timetables from Brittany Ferries, DFDS and Corsica Linea via transport.data.gouv.fr (Licence Ouverte 2.0). Ships do not broadcast where a voyage began unless the crew types it; the solid line is where the ship went since you opened the map, the dashed line an estimated sea route to its destination.'}</p>`;
+      : 'AIS: <a href="https://openwaters.io">Open Waters</a> (<a href="https://opendatacommons.org/licenses/odbl/">ODbL</a>), <a href="https://www.aishub.net">AISHub</a>, <a href="https://www.digitraffic.fi/en/">Fintraffic</a>, <a href="https://www.barentswatch.no">Kystverket</a>, <a href="https://aisstream.io">aisstream.io</a>'}</p>`;
 
   $('#close').onclick = deselect;
   $('#dest-box').onclick = showRoute;
@@ -1720,11 +1731,11 @@ function showPhoto(e) {
     if (state.selected !== e.mmsi || !fig.isConnected) return;
     const img = fig.querySelector('img'), cap = fig.querySelector('figcaption');
     const none = () => {
-      fig.hidden = false;
+      fig.hidden = true;
       fig.classList.remove('loading');
       fig.classList.add('none');
-      cap.hidden = false;
-      cap.textContent = p.failed ? 'The photo could not be loaded right now.' : 'No photo of this ship yet.';
+      cap.hidden = true;
+      cap.textContent = '';
     };
     if (!p.photo) { none(); return; }
     fig.hidden = false;
@@ -1755,14 +1766,19 @@ function tickPanel(e) {
   $('#draught').textContent = e.draught ? `${num(e.draught, 1)} m` : '–';
   $('#updated').textContent = ago(age);
 
-  // Voyage: where from (only when the crew typed it), where to, and how far along.
+  // The operator's timetable, for passenger ships on a route that publishes one.
   const t = etaMs(e.eta);
   const p = plan?.mmsi === e.mmsi ? plan : null;
   const ok = p?.status === 'ok' && p.nm != null;
+  if (e.cat === 'passenger' && !ferries) ferryData().then(() => { panelDirty = true; });
+  const tt = e.cat === 'passenger' ? timetableFor(e, p, now) : null;
+  // Voyage: where from (when crew typed it or matched to a ferry timetable), where to, and how far along.
   const from = p?.from;
-  $('#from-name').textContent = from ? from.name.toUpperCase() : 'Departure';
-  $('#from-code').textContent = from ? spaced(from.code) || from.name : 'not broadcast';
-  $('#from-code').classList.toggle('muted', !from);
+  const fromLabel = from ? from.name.toUpperCase() : tt?.from ? tt.from.toUpperCase() : 'Departure';
+  const fromCode = from ? spaced(from.code) || from.name : tt?.from || 'not broadcast';
+  $('#from-name').textContent = fromLabel;
+  $('#from-code').textContent = fromCode;
+  $('#from-code').classList.toggle('muted', !from && !tt?.from);
   // Names and destinations come in a separate message every 6 minutes, so a ship can be on the map before them.
   $('#to-name').textContent = ok ? p.place.name.toUpperCase() : 'Destination';
   $('#to-code').textContent = ok ? spaced(p.place.code) || p.place.name : e.dest || (e.name ? 'not reported' : 'not received yet');
@@ -1781,28 +1797,25 @@ function tickPanel(e) {
   const guess = !t && ok && e.sog >= 1 ? now + (p.nm / e.sog) * 3_600_000 : null;
   $('#eta').textContent = t ? fmtUtc(t) : guess ? `≈ ${fmtUtc(guess)}` : 'Not reported';
   $('#countdown').textContent = t ? until(t) : guess ? `${until(guess)} at this speed` : '';
-  $('#dest-to').textContent = !e.dest ? (e.name ? 'The crew left the destination blank, so no route' : 'Ships send their destination every 6 minutes')
-    : ok ? `Show route on the map · ${num(p.nm)} nm to go · crew typed “${e.dest}”`
-    : p?.status === 'loading' ? 'Finding the port…' : p?.status === 'none' ? `“${e.dest}” is not a port we know, so no route` : '';
+  const routeTxt = !e.dest ? (e.name ? 'Destination blank · no route' : 'Waiting for destination (sent every 6 min)')
+    : ok ? `Show route · ${num(p.nm)} nm left · “${e.dest}”`
+    : p?.status === 'loading' ? 'Finding the port…' : p?.status === 'none' ? `“${e.dest}” not matched · no route` : '';
+  $('#dest-to').textContent = routeTxt;
+  $('#dest-box').title = routeTxt;
   $('#dest-box').disabled = !ok;
-  // The operator's timetable, for passenger ships on a route that publishes one.
-  if (e.cat === 'passenger' && !ferries) ferryData().then(() => { panelDirty = true; });
-  const tt = e.cat === 'passenger' ? timetableFor(e, p, now) : null;
   const ttEl = $('#timetable');
   ttEl.hidden = !tt;
   if (tt) {
     const hm = (m) => new Date(m * MIN).toISOString().slice(11, 16);
     const day = (m) => new Date(m * MIN).toLocaleDateString([], { weekday: 'short', timeZone: 'UTC' });
-    ttEl.innerHTML = `<small>Timetable · ${esc(tt.operator)}</small>
-      <span>${esc(tt.from)} ${hm(tt.s[3])} → ${esc(tt.to)} ${hm(tt.s[4])} UTC${tt.s[7] ? ` · ${esc(tt.s[7])}` : ''}</span>
-      ${tt.nexts.length ? `<em>Next: ${tt.nexts.map((n) => `${day(n[3])} ${hm(n[3])}${tt.byShip ? ` from ${esc(ferries.ports[n[1]][0])}` : ''}`).join(' · ')} UTC</em>` : ''}
-      <p>From the operator’s published timetable, not from the ship’s signal.</p>`;
+    ttEl.innerHTML = `<span><strong>${esc(tt.operator)}</strong> ${esc(tt.from)} ${hm(tt.s[3])} → ${esc(tt.to)} ${hm(tt.s[4])} UTC${tt.s[7] ? ` · ${esc(tt.s[7])}` : ''}</span>
+      ${tt.nexts.length ? `<em>Next: ${tt.nexts.map((n) => `${day(n[3])} ${hm(n[3])}`).join(' · ')} UTC</em>` : ''}`;
   }
 
   const nav = NAV[e.nav] || (e.sog >= 0.5 ? 'Under way' : e.sog != null ? 'Stopped' : null);
   const len = e.dim ? e.dim[0] + e.dim[1] : null, beam = e.dim ? e.dim[2] + e.dim[3] : null;
   const f = flagOf(e.mmsi);
-  const list = (rows) => rows.map(([k, v]) => `<dt>${k}</dt><dd>${v == null || v === '' ? '–' : esc(v)}</dd>`).join('');
+  const list = (rows) => rows.map(([k, v]) => `<div class="fact"><dt>${k}</dt><dd>${v == null || v === '' ? '–' : esc(v)}</dd></div>`).join('');
   $('#pos-facts').innerHTML = list([
     ['Latitude', dms(lat, 'N', 'S')], ['Longitude', dms(lon, 'E', 'W')], ['Status', nav],
     ['Speed', e.sog != null ? `${num(e.sog, 1)} kn (${num(e.sog * 1.852, 0)} km/h)` : null],
