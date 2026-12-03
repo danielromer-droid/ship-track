@@ -397,6 +397,7 @@ function toggleOverlay(key) {
   if (key === 'weather' && overlays.weather) refreshRadar();
   addOverlays();
   updateWeather();
+  updateFog();
 }
 
 map.addControl({
@@ -437,7 +438,7 @@ map.addControl({
             </button>
             <button type="button" data-overlay="weather" aria-pressed="false">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15a4 4 0 1 1 .9-7.9A5 5 0 0 1 17.6 9 3.5 3.5 0 0 1 17 16H7"/><path d="M8 19l-1 2M12 19l-1 2M16 19l-1 2"/></svg>
-              <span class="lt-text"><strong>Weather &amp; rain</strong><small>Wind, waves &amp; rain radar</small></span>
+              <span class="lt-text"><strong>Weather &amp; fog</strong><small>Fog, visibility, wind, waves &amp; radar</small></span>
               <span class="lt-sw" aria-hidden="true"></span>
             </button>
           </div>
@@ -520,6 +521,28 @@ function addOverlays() {
     map.getSource('radar').url_ = radarUrl; // remembered to swap in the next frame
     map.addLayer({ id: 'radar', type: 'raster', source: 'radar', paint: { 'raster-opacity': 0.65 } }, ours);
   }
+  if (!overlays.weather && map.getSource('fog')) {
+    if (map.getLayer('fog')) map.removeLayer('fog');
+    map.removeSource('fog');
+  }
+  if (overlays.weather && !map.getSource('fog')) {
+    map.addSource('fog', { type: 'geojson', data: fogData });
+    const fogColor = isDark()
+      ? ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(220,230,242,0)', 0.25, 'rgba(210,224,240,0.28)', 0.6, 'rgba(228,236,246,0.52)', 1, 'rgba(245,248,252,0.74)']
+      : ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(130,148,168,0)', 0.25, 'rgba(130,148,168,0.24)', 0.6, 'rgba(110,128,148,0.46)', 1, 'rgba(90,108,128,0.68)'];
+    map.addLayer({
+      id: 'fog',
+      type: 'heatmap',
+      source: 'fog',
+      paint: {
+        'heatmap-weight': ['get', 'w'],
+        'heatmap-intensity': 0.9,
+        'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 3, 85, 7, 140, 11, 190],
+        'heatmap-color': fogColor,
+        'heatmap-opacity': 0.65,
+      },
+    }, ours);
+  }
 }
 
 async function refreshRadar() {
@@ -532,10 +555,12 @@ async function refreshRadar() {
   } catch { radar = null; }
   addOverlays();
   updateWeather();
+  updateFog();
 }
 setInterval(refreshRadar, RADAR_REFRESH_MS);
 
-// Conditions at the map centre from Open-Meteo, with the wave height when the centre is at sea.
+// Conditions at the map centre from Open-Meteo (land and sea via cell_selection=nearest),
+// plus wave height when the centre is at sea and a live fog/low-visibility map overlay.
 const WEATHER_CODES = [
   [0, '☀️', 'Clear'], [1, '🌤️', 'Mostly clear'], [2, '⛅', 'Partly cloudy'], [3, '☁️', 'Cloudy'],
   [48, '🌫️', 'Fog'], [57, '🌦️', 'Drizzle'], [67, '🌧️', 'Rain'], [77, '🌨️', 'Snow'],
@@ -543,7 +568,79 @@ const WEATHER_CODES = [
 ];
 const weatherEl = $('#weather');
 const weatherCache = new Map();
-let weatherTimer;
+const fogCache = new Map();
+let fogData = { type: 'FeatureCollection', features: [] };
+let weatherTimer, fogTimer;
+
+function fogWeight(c) {
+  if (!c) return 0;
+  const vis = c.visibility;
+  const code = c.weather_code;
+  const fogCode = code === 45 || code === 48;
+  if (fogCode || (vis != null && vis < 1000)) return 1;
+  if (vis != null && vis < 4000) return 0.6;
+  const spread = c.temperature_2m != null && c.dew_point_2m != null ? c.temperature_2m - c.dew_point_2m : null;
+  if ((vis != null && vis < 6000) || (c.relative_humidity_2m >= 95 && spread != null && spread <= 1.2)) return 0.32;
+  return 0;
+}
+
+function fmtVis(m) {
+  if (m == null || !Number.isFinite(m)) return '';
+  if (m < 1000) return `vis ${Math.round(m / 50) * 50 || 50} m`;
+  if (m >= 20_000) return 'vis >20 km';
+  const kmVal = m / 1000;
+  const nmVal = m / NM;
+  return `vis ${kmVal < 10 ? kmVal.toFixed(1) : Math.round(kmVal)} km (${nmVal < 10 ? nmVal.toFixed(1) : Math.round(nmVal)} nm)`;
+}
+
+function updateFog() {
+  if (!overlays.weather) return;
+  clearTimeout(fogTimer);
+  fogTimer = setTimeout(async () => {
+    const b = map.getBounds();
+    if (!b || !Number.isFinite(b.getNorth())) return;
+    const c = map.getCenter();
+    const halfLat = Math.min(10, Math.max(0.15, (b.getNorth() - b.getSouth()) / 2));
+    const halfLon = Math.min(14, Math.max(0.2, (b.getEast() - b.getWest()) / 2));
+    const s = Math.max(-80, c.lat - halfLat), n = Math.min(80, c.lat + halfLat);
+    const w = c.wrap().lng - halfLon, e = c.wrap().lng + halfLon;
+    const key = [s, w, n, e].map((v) => v.toFixed(1)).join(',');
+    let entry = fogCache.get(key);
+    if (!entry || Date.now() - entry.at > RADAR_REFRESH_MS) {
+      const lats = [], lons = [];
+      const rows = 4, cols = 5;
+      for (let r = 0; r < rows; r++) {
+        const lat = s + ((r + 0.5) / rows) * (n - s);
+        for (let k = 0; k < cols; k++) {
+          let lon = w + ((k + 0.5) / cols) * (e - w);
+          lon = ((lon + 540) % 360) - 180;
+          lats.push(lat.toFixed(2));
+          lons.push(lon.toFixed(2));
+        }
+      }
+      try {
+        const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lats.join(',')}&longitude=${lons.join(',')}&cell_selection=nearest&current=weather_code,visibility,relative_humidity_2m,temperature_2m,dew_point_2m`);
+        if (!res.ok) return;
+        const raw = await res.json();
+        const list = Array.isArray(raw) ? raw : [raw];
+        const features = [];
+        for (let i = 0; i < list.length; i++) {
+          const weight = fogWeight(list[i]?.current);
+          if (weight <= 0) continue;
+          features.push({
+            type: 'Feature',
+            geometry: { type: 'Point', coordinates: [+lons[i], +lats[i]] },
+            properties: { w: weight },
+          });
+        }
+        entry = { at: Date.now(), data: { type: 'FeatureCollection', features } };
+        fogCache.set(key, entry);
+      } catch { return; }
+    }
+    fogData = entry.data;
+    map.getSource('fog')?.setData(fogData);
+  }, 700);
+}
 
 function updateWeather() {
   weatherEl.hidden = !overlays.weather;
@@ -556,28 +653,44 @@ function updateWeather() {
     if (!w || Date.now() - w.at > RADAR_REFRESH_MS) {
       const [lat, lon] = key.split(',');
       try {
-        const [cur, sea] = await Promise.all([
-          fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m&wind_speed_unit=kn`).then((r) => r.json()),
+        const [curRes, sea] = await Promise.all([
+          fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&cell_selection=nearest&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,visibility,relative_humidity_2m,dew_point_2m&wind_speed_unit=kn`),
           fetch(`https://marine-api.open-meteo.com/v1/marine?latitude=${lat}&longitude=${lon}&current=wave_height`).then((r) => r.json()).catch(() => null),
         ]);
-        w = { at: Date.now(), temp: Math.round(cur.current.temperature_2m), code: cur.current.weather_code,
-          wind: Math.round(cur.current.wind_speed_10m), dir: cur.current.wind_direction_10m, wave: sea?.current?.wave_height ?? null };
+        const cur = curRes.ok ? await curRes.json()
+          : await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m&wind_speed_unit=kn`).then((r) => r.json());
+        const cc = cur.current || {};
+        w = {
+          at: Date.now(), temp: Math.round(cc.temperature_2m), code: cc.weather_code,
+          wind: Math.round(cc.wind_speed_10m), dir: cc.wind_direction_10m,
+          vis: cc.visibility ?? null, rh: cc.relative_humidity_2m ?? null, dew: cc.dew_point_2m ?? null,
+          wave: sea?.current?.wave_height ?? null,
+        };
         weatherCache.set(key, w);
       } catch {
         weatherEl.textContent = 'Weather unavailable';
         return;
       }
     }
-    const [, icon, text] = WEATHER_CODES.find(([max]) => w.code <= max) || WEATHER_CODES.at(-1);
+    let [, icon, text] = WEATHER_CODES.find(([max]) => w.code <= max) || WEATHER_CODES.at(-1);
+    const isFog = w.code === 45 || w.code === 48 || (w.vis != null && w.vis < 1000);
+    const isMist = !isFog && w.vis != null && w.vis < 4000;
+    const fogRisk = !isFog && !isMist && w.rh >= 94 && w.dew != null && (w.temp - w.dew) <= 1.5;
+    if (isFog) { icon = '🌫️'; text = 'Fog'; }
+    else if (isMist && w.code <= 3) { icon = '🌫️'; text = 'Mist'; }
+    const visTxt = fmtVis(w.vis);
+    const visPart = visTxt ? ` · ${isFog || isMist ? `<b class="wx-fog">${visTxt}</b>` : visTxt}${fogRisk ? ' · <b class="wx-fog">fog risk</b>' : ''}` : (fogRisk ? ' · <b class="wx-fog">fog risk</b>' : '');
     const wave = w.wave != null ? ` · waves ${w.wave.toFixed(1)} m` : '';
     const radarTime = radar ? ` · radar ${new Date(radar.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
-    weatherEl.innerHTML = `<span class="wx-icon" aria-hidden="true">${icon}</span><strong>${w.temp}°</strong><span>${text} · wind ${compass(w.dir)} ${w.wind} kn${wave}${radarTime}</span>`;
-    weatherEl.title = 'Weather at the map centre';
+    weatherEl.innerHTML = `<span class="wx-icon" aria-hidden="true">${icon}</span><strong>${w.temp}°</strong><span>${text}${visPart} · wind ${compass(w.dir)} ${w.wind} kn${wave}${radarTime}</span>`;
+    weatherEl.title = 'Weather, fog and visibility at the map centre (land and sea)';
   }, 400);
 }
 map.on('moveend', updateWeather);
+map.on('moveend', updateFog);
 refreshRadar();
 updateWeather();
+updateFog();
 
 // ---------- map layers (re-added whenever the base style changes) ----------
 

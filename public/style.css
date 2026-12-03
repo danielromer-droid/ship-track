@@ -281,6 +281,7 @@ dialog.info .btn { flex: none; padding: 0 24px; }
 }
 .weather[hidden] { display: none; }
 .weather strong { font-family: var(--mono); font-size: 15px; color: var(--ink); }
+.weather .wx-fog { color: var(--minor); font-weight: 600; }
 .wx-icon { font-size: 18px; line-height: 1; }
 
 .following {
