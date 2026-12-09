@@ -2720,18 +2720,33 @@ for (const d of document.querySelectorAll('dialog.info')) d.addEventListener('cl
 // ---------- live webcams on the coast ----------
 
 const camBox = $('#cam');
+let camTimer = 0;
 function openCam(c) {
   if (boardBox) { boardBox.hidden = true; boardPort = null; }
+  clearInterval(camTimer);
+  camTimer = 0;
   $('#cam-name').textContent = c.name;
   $('#cam-about').textContent = c.about || '';
   const still = $('#cam-still'), frame = $('#cam-frame');
   $('#cam-kind').textContent = c.image ? 'Latest' : 'Live';
-  // Some webcam sites refuse to play inside other pages; those show their latest picture instead.
+  // Some webcam sites refuse to play inside other pages; those show a live-refreshing preview linked to the stream.
   still.hidden = !c.image;
   frame.hidden = !!c.image;
   if (c.image) {
-    still.firstChild.src = `${c.image}?t=${Date.now()}`;
-    still.firstChild.alt = `Latest picture from the ${c.name} webcam`;
+    const img = still.querySelector('img');
+    const badge = still.querySelector('.cam-open');
+    const load = () => { img.src = `${c.image}?t=${Date.now()}`; };
+    load();
+    img.alt = `Latest picture from the ${c.name} webcam`;
+    if (c.url) {
+      still.href = c.url;
+      still.setAttribute('aria-label', `Watch ${c.name} live webcam on external site`);
+    } else {
+      still.removeAttribute('href');
+      still.removeAttribute('aria-label');
+    }
+    if (badge) badge.hidden = !c.url;
+    camTimer = setInterval(load, 30_000);
     frame.src = 'about:blank';
   } else {
     // Muted so browsers allow it to start on its own; the player's own button turns the sound on.
@@ -2740,6 +2755,8 @@ function openCam(c) {
   camBox.hidden = false;
 }
 function closeCam() {
+  clearInterval(camTimer);
+  camTimer = 0;
   camBox.hidden = true;
   sizeCam(false);
   $('#cam-frame').src = 'about:blank'; // stops the video and its download
